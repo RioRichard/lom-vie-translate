@@ -1,0 +1,517 @@
+# Function Reference
+
+This document provides a technical walkthrough of every module, key class, and function across `src/` (11 modules) and `tool/` (10 scripts) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
+
+For architectural diagrams and on-disk schemas, see [System Architecture](./architecture.md). For the repository layout and dependency graph, see [Modules & Repository Map](./modules.md).
+
+---
+
+## Table of Contents
+
+- [Core Modules (`src/`)](#core-modules-src)
+  1. [`src/config.py`](#1-srcconfigpy)
+  2. [`src/translator.py`](#2-srctranslatorpy)
+  3. [`src/file_processor.py`](#3-srcfile_processorpy)
+  4. [`src/prompt_preparer.py`](#4-srcprompt_preparerpy)
+  5. [`src/glossary.py`](#5-srcglossarypy)
+  6. [`src/unity_assets.py`](#6-srcunity_assetspy)
+  7. [`src/story_flowchart.py`](#7-srcstory_flowchartpy)
+  8. [`src/relationship_matrix.py`](#8-srcrelationship_matrixpy)
+  9. [`src/utils.py`](#9-srcutilspy)
+  10. [`src/logger.py`](#10-srcloggerpy)
+  11. [`src/main.py`](#11-srcmainpy)
+- [Tooling Scripts (`tool/`)](#tooling-scripts-tool)
+  12. [`tool/unpack_game.py`](#12-toolunpack_gamepy-lom-unpack-game)
+  13. [`tool/patch_game.py`](#13-toolpatch_gamepy-lom-patch-game)
+  14. [`tool/build_story_flowchart.py`](#14-toolbuild_story_flowchartpy-lom-build-flowchart)
+  15. [`tool/build_relationship_matrix.py`](#15-toolbuild_relationship_matrixpy-lom-build-matrix)
+  16. [`tool/improve_glossary.py`](#16-toolimprove_glossarypy-lom-improve-glossary)
+  17. [`tool/create_glossary.py`](#17-toolcreate_glossarypy)
+  18. [`tool/filter_entries_by_category.py`](#18-toolfilter_entries_by_categorypy)
+  19. [`tool/filter_languages.py`](#19-toolfilter_languagespy)
+  20. [`tool/convert_translation_details.py`](#20-toolconvert_translation_detailspy)
+  21. [`tool/translation_mapper.py`](#21-tooltranslation_mapperpy)
+
+---
+
+## Core Modules (`src/`)
+
+### 1. `src/config.py`
+
+Implements the `Provider -> Tier & Model -> Task` TOML configuration schema via Pydantic v2 and Python's stdlib `tomllib`.
+
+- **Zero import side effects**: Importing `src.config` never calls `load_dotenv()` or touches the filesystem.
+
+#### Configuration Models
+- **`TierConfig`**: `api_key_env`, `max_concurrent >= 1` (default `5`), `rate_limit_delay >= 0.0` (default `0.0`), `quota_cooldown >= 0.0` (default `30.0`), `max_retries >= 1 | None`, `model_suffix` (default `""`), `extra_headers`.
+- **`ModelConfig`**: `model_id`, `temperature` (`0.0..2.0`, default `0.1`), `max_tokens >= 1` (default `1500`), `timeout > 0 | None`, `allowed_tiers: list[str] | None`, `tier_model_ids: dict[str, str]`, `extra_params`.
+- **`ProviderConfig`**: `api_base`, `timeout > 0` (default `120.0`), `default_api_key`, `tiers`, `models`.
+- **`RouteRef`**: `(provider, tier, model)` triplet referencing a provider, tier, and model.
+- **`TaskConfig`**: `primary: RouteRef`, `fallbacks: list[RouteRef]`, `max_global_retries >= 0` (default `3`), optional `temperature` and `max_tokens` overrides.
+- **`RunConfig`**: `mode` (`"translate" | "improve" | "glossary"`), `input_dir` (`"Resource/LeanLocalJson"`), `output_dir` (`"translated_output"`), `glossary_dir` (`"Resource/glossary"`), `auto_sync_glossary` (`True`), `dialogue_window >= 0` (`4`), `max_concurrent_file_opens >= 1` (`100`), plus optional path fields (`raw_dir`, `json_output_dir`, `details_output_dir`, `pairs_output_dir`, `glossary_file`, `old_dir`, `old_file`, `flowchart_file`, `relationship_file`).
+- **`ResolvedRoute`**: Flattened runtime route with all effective values merged; exposes `@property route_label -> "{provider_name}.{tier_name}.{model_name}"`.
+
+#### `parse_api_keys(env_var: str | None) -> list[str]`
+- **Algorithm**: Returns `[]` if `env_var` is falsy or unset; otherwise splits `os.getenv(env_var, "")` on `,`, strips whitespace, and discards empty tokens.
+
+#### `AppConfig._validate_route_ref(route: RouteRef, context: str = "route")` & `_validate_all_task_routes()`
+- **Purpose**: Validates every `RouteRef` during model construction (`@model_validator(mode="after")`) and on CLI override resolution.
+- **Checks**:
+  1. `route.provider` exists in `self.providers`.
+  2. `route.tier` exists in `provider_cfg.tiers`.
+  3. `route.model` exists in `provider_cfg.models`.
+  4. If `model_cfg.allowed_tiers is not None`, `route.tier` must appear in `allowed_tiers`.
+
+#### `AppConfig.resolve_route(route: RouteRef, task_cfg: TaskConfig | None = None) -> ResolvedRoute`
+- **Model ID precedence**: `model_cfg.tier_model_ids.get(route.tier)` takes precedence over `f"{model_cfg.model_id}{tier_cfg.model_suffix}"`.
+- **Key resolution**:
+  1. `env_keys = parse_api_keys(tier_cfg.api_key_env)`.
+  2. If `env_keys` is non-empty -> `api_keys = env_keys`, `uses_default_key = False`.
+  3. Else if `provider_cfg.default_api_key` is set -> `api_keys = [provider_cfg.default_api_key]`, `uses_default_key = True`.
+  4. Else -> `api_keys = []`, `uses_default_key = False`.
+  5. `requires_api_key = bool(tier_cfg.api_key_env) and not provider_cfg.default_api_key`.
+- **Parameter precedence**: `task_cfg.temperature` / `task_cfg.max_tokens` override `model_cfg`; `model_cfg.timeout` overrides `provider_cfg.timeout`.
+
+#### `AppConfig.resolve_task_routes(task_name, provider=None, tier=None, model=None) -> tuple[list[ResolvedRoute], int]`
+- **Algorithm**:
+  1. Looks up `task_name` in `self.tasks` (raises `ValueError` if missing).
+  2. If any of `provider`, `tier`, or `model` is passed, merges unspecified fields from `task_cfg.primary` and validates the new `RouteRef`.
+  3. Appends `task_cfg.fallbacks`, deduplicating by `(provider, tier, model)` tuple while preserving order.
+  4. Resolves each `RouteRef` via `resolve_route()` and returns `(resolved_routes, task_cfg.max_global_retries)`.
+
+#### `load_config(config_path: str | Path | None = None, load_env: bool = True) -> AppConfig`
+- **Lookup order**:
+  1. Calls `load_dotenv()` when `load_env=True`.
+  2. Explicit `config_path` -> `os.getenv("LOM_CONFIG_FILE")` -> `"config.toml"`.
+  3. Raises `FileNotFoundError` referencing `config.toml.template` if missing.
+  4. Loads binary TOML via `tomllib.load()` and validates with `AppConfig.model_validate()`.
+
+---
+
+### 2. `src/translator.py`
+
+Multi-provider, multi-tier asynchronous LLM engine powered by `litellm.acompletion`. Sets `litellm.suppress_debug_info = True` at module level.
+
+#### `TranslationResult`
+- Dataclass `(text: str, succeeded: bool, route_used: str | None = None, error: str | None = None)`.
+
+#### `KeyPool`
+- **Purpose**: Thread-safe universal round-robin API key rotator.
+- **Algorithm**: Stores `list(keys)` (or `[None]` when empty) guarded by a `threading.Lock`. `next_key()` returns `(idx, key)` and advances `_index = (_index + 1) % len(self._keys)`.
+
+#### `_TierLimiter`
+- **Purpose**: Per-`(provider, tier)` concurrency cap and minimum inter-request spacing.
+- **Algorithm**: Holds `asyncio.Semaphore(max(1, max_concurrent))` and an `asyncio.Lock` protecting monotonic timestamp `_next_allowed`. `acquire_slot()` returns immediately when `rate_limit_delay <= 0.0`; otherwise computes `wait_time = self._next_allowed - time.monotonic()`, sleeps only if `wait_time > 0.0` (never sleeps negative time), and advances `_next_allowed = now + self.rate_limit_delay`.
+
+#### `_extract_response_content(response: Any) -> str | None`
+- Safely reads `choices[0].message.content` whether LiteLLM returns Pydantic/attribute objects or plain dictionaries; returns `None` unless `content` is a `str`.
+
+#### `_sanitize_error(error: Exception, api_key: str | None) -> str`
+- Replaces any verbatim occurrence of `api_key` in `str(error)` with `logger.mask_api_key(api_key)` so secrets never leak to logs or `TranslationResult.error`.
+
+#### `TranslationEngine`
+- **Lazy Tier State**: `_get_key_pool(route)` and `_get_limiter(route)` cache instances by `(route.provider_name, route.tier_name)`, so multiple models on the same provider tier share rotation and rate-limit state.
+- **`async translate_text(text, task_name="translate", name=None, prompt_data=None, override_provider=None, override_tier=None, override_model=None) -> TranslationResult`**:
+  1. **Prompt selection**: Uses `prompt_data["prompt"]` if dict with prompt, else `prompt_data` if non-empty string, else `build_translation_prompt(text)`.
+  2. **Route resolution**: Calls `self.config.resolve_task_routes(...)`. Returns `succeeded=False` if empty.
+  3. **Global cycle loop** (`for global_attempt in range(max_global_retries + 1)`):
+     - Iterates `routes` in order.
+     - **Unconfigured route skip**: If `route.requires_api_key and not route.api_keys`, logs a warning and continues without consuming retries.
+     - **Per-route attempts**: `attempts = route.max_retries if route.max_retries is not None else max(len(route.api_keys), 1)`.
+     - Rotates key via `pool.next_key()`, builds `litellm.acompletion` kwargs with `num_retries=0` (disabling LiteLLM's internal retries so the engine controls rotation/fallback), merges `api_key`, `api_base`, `extra_headers`, and `extra_params`.
+     - Inside `async with limiter.semaphore:`, calls `await limiter.acquire_slot()`, logs masked API call, and invokes `litellm.acompletion(**kwargs)`.
+     - If `_extract_response_content(response)` is non-empty after `.strip()`, runs `postprocess_text(content)` and returns `TranslationResult(text=translated, succeeded=True, route_used=route.route_label)`.
+     - On empty response or exception, sanitizes error, logs it, and sleeps `route.rate_limit_delay` if more attempts remain on this route.
+     - **Early exit**: If `not attempted_any_route` (every route lacked required API keys), breaks immediately without sleeping.
+     - **Global cooldown**: If more global cycles remain, sleeps `routes[0].quota_cooldown` seconds.
+  4. **Exhaustion fallback**: Logs `critical` and returns `TranslationResult(text=text, succeeded=False, error=last_error)`.
+
+---
+
+### 3. `src/file_processor.py`
+
+Orchestrates per-entry caching/translation and per-file concurrent execution with flowchart-ordered sliding dialogue windows.
+
+#### `_key_variants(key)`, `_lookup_by_key(mapping, key)`, `_store_by_key(mapping, key, value)`
+- Transparently normalizes keys with and without the `"Story/"` prefix (`(key, key.removeprefix("Story/"))` or `(key, f"Story/{key}")`) so flowchart keys and JSON entry names always match.
+
+#### `_order_script_items(items, script_id, flowchart)`
+- **Purpose**: Sorts a script's mapped entries into chronological flowchart execution order before running sequential sliding-window translation.
+- **Algorithm**:
+  1. **Primary path**: When `flowchart.scripts` contains `script_id`, builds `order_by_key` from `script_obj.lines` positions and sorts by `(position_or_fallback, orig_idx)` where unmapped items receive `len(script_lines) + orig_idx`.
+  2. **Fallback path**: When `flowchart.scripts` is unpopulated, runs Kahn's topological sort using a min-heap (`heapq`) over edges induced by `prev_keys` and `next_keys` so ties break deterministically by original file index. Any remaining cyclic nodes are appended in ascending `orig_idx` order.
+
+#### `_inject_dialogue_window(prompt_data, orig_by_key, translated_by_key, speaker_by_key)`
+- **Purpose**: Rebuilds `prompt_data["prompt"]` just before an entry executes so it sees live Vietnamese translations of preceding dialogue turns.
+- **Algorithm**:
+  - Returns immediately if `story_context_header` is absent.
+  - Iterates `prev_keys`: formats lines with both original and translated text as `- {speaker}: {orig} => {preprocess_text(trans)}` (or `- {speaker}: {orig}` if not yet translated) under `"Hội thoại trước đó:"`.
+  - Iterates `next_keys`: formats lookahead original lines as `- {speaker}: {orig}` under `"Lời thoại kế tiếp (để tham khảo ngữ cảnh):"`.
+  - Calls `build_translation_prompt(...)` with the combined `story_context` and overwrites `prompt_data["prompt"]`.
+
+#### `async process_entry(entry, translate_pairs, engine, ...) -> dict[str, Any]`
+- **3-Tier Context-Safe Cache + LLM Fallback**:
+  - Validates `"Name"` and `"Text"` exist (returns `entry` unchanged with warning if missing).
+  - **Tier 0 (Short-circuit)**: Empty `original_text` increments `run_stats["empty"]`; `original_text in SPECIAL_CHARS` increments `run_stats["special_chars"]` and returns verbatim.
+  - **Tier 1 (Glossary exact match)**: Looks up `glossary_text.get(original_text)`; increments `run_stats["from_glossary"]`.
+  - **Tier 2 (Context-safe in-run cache)**:
+    - Detects `has_story_context = isinstance(prompt_data, dict) and bool(prompt_data.get("story_context_header"))`.
+    - Story-contextual entries look up `contextual_pairs[f"{name}::{original_text}"]` — **never** bare `original_text` — preventing cross-speaker pronoun collisions on identical Chinese phrases.
+    - Non-contextual entries look up `translate_pairs[original_text]`.
+    - Hits increment `run_stats["from_pairs"]`.
+  - **Tier 3 (Old translation cache)**: Looks up `translation_cache.get(original_text)`; increments `run_stats["from_cache"]`.
+  - **Tier 4 (LLM call)**: Calls `await engine.translate_text(...)`.
+    - **Cache integrity invariant**: If `not result.succeeded`, increments `run_stats["failed"]`, logs warning, and returns `{"Name": name, "Text": result.text}` **without writing to `contextual_pairs` or `translate_pairs`**.
+    - If `result.succeeded`, caches raw unescaped `result.text` in `contextual_pairs` (when contextual) or `translate_pairs` (when non-contextual) and logs `logger.translation_detail(...)`.
+
+#### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ...)`
+- **Algorithm**:
+  1. Validates `translated_dir` is provided in `improve` mode.
+  2. Parses JSON, runs `await prepare_prompt_data(...)`, extracts `(entries_list, is_array_format)` via `parse_json_entries(data)`, and pairs entries with prompts via `_create_translation_tasks()`.
+  3. Indexes `orig_by_key` and `speaker_by_key`; partitions entries into `script_groups` (when `flowchart` is active and entry has `script_id` or `story_context_header`) vs `unmapped_items`.
+  4. Runs all `run_script_group` coroutines (sequential within each script, calling `_inject_dialogue_window` before each entry) concurrently with all `unmapped_items` via `asyncio.gather(*coros)`, all sharing a per-file `asyncio.Semaphore(max(max_concurrent, 1))`.
+  5. **Sliding window failure guard**: `run_script_group` records `failed_before` and `failed_after` around `run_single_entry()` and only inserts `result_text` into `translated_by_key` when `failed_after == failed_before`, ensuring failed lines do not pollute subsequent prompts' `=>` translations.
+  6. Reassembles `final_translations` in exact original index order, writes `<json_output_dir>/<file_name>` preserving `entries.Array` vs direct `entries` list (`ensure_ascii=False, indent=2`), and appends valid records to `all_data_dict` via `_process_and_store_results()` (`"Raw"` populated in `improve` mode, `None` in `translate` mode).
+
+---
+
+### 4. `src/prompt_preparer.py`
+
+Constructs per-file prompt payloads with preprocessed text, glossary matches, raw translations, and StoryFlowchart / RelationshipMatrix headers.
+
+#### `_format_character_label(char_id, flowchart, custom_name=None, include_title=False) -> str`
+- Returns `"Dẫn truyện"` (or `custom_name`) for empty/`"narrative"` IDs.
+- Resolves `vi_name`, `zh_name`, and `zh_title` from `flowchart.characters`:
+  - With `custom_name`: `"{vi_name} [{custom_name}]"` (or `custom_name` if `vi_name` is missing/identical).
+  - Else if `vi_name` differs from `zh_name`: `"{vi_name} ({zh_name})"`.
+  - Appends `" [{zh_title}]"` when `include_title=True` and `zh_title` is non-empty.
+
+#### `_format_pronoun_rule(speaker_label, listener_label, rule) -> str | None`
+- Formats a `PronounRule` into `- {speaker_label} -> {listener_label}: tự xưng '...', gọi '...', ngôi 3: '...', giọng điệu: ..., giai đoạn: ...` (omitting empty fields; returns `None` if all fields are empty).
+
+#### `_build_story_context(name, flowchart, relationship_matrix, dialogue_window) -> dict[str, Any]`
+- Calls `flowchart.get_line_context(name, window=dialogue_window, lookahead=1)`.
+- Builds `story_context_header` lines:
+  - Scene metadata: `Cảnh: <script_id> (<title_zh>) | Nhánh: <branch_path> | Kết cục: <ending_ids>`.
+  - Speaker metadata: `Người nói: <speaker_display> [<line_type>, biểu cảm: <mood>]`.
+  - Stage participants: `Nhân vật trên sân khấu: <listener_labels>`.
+  - Pronoun rules (`Quy tắc xưng hô:`): when `relationship_matrix` is present and `speaker_id != "narrative"`, calls `relationship_matrix.resolve_pair(speaker_id, listener_id, script_id=script_id, branch_path=branch_path)` for each non-narrative listener != speaker.
+- Returns `prev_keys`, `next_keys`, `prev_speakers`, `next_speakers`, `speaker_label`, `script_id`, and `story_context_header`.
+
+#### `async prepare_prompt_data(original_file_path, original_data, translated_file_content=None, original_to_translated=None, flowchart=None, relationship_matrix=None, dialogue_window=4)`
+- Parses `original_data` and optional `translated_file_content` via `parse_json_entries()`.
+- Indexes raw translations by `key`/`Name` (`raw_by_name`).
+- For each entry: applies `preprocess_text()` to original text and raw translation, finds substring glossary matches via `find_original_matches()`, builds `_build_story_context()`, and generates the base prompt via `build_translation_prompt()`.
+- Returns `(prompt_data, translated_file_entries)`.
+
+---
+
+### 5. `src/glossary.py`
+
+Handles glossary/old-cache loading, structured candidate extraction, and the 3-way wave-ordered pre-flight glossary auto-sync.
+
+#### Glossary & Cache Loaders
+- **`_resolve_glossary_files(glossary_file_path, glossary_dir)`**: Returns `[Path(glossary_file_path)]` (raising `FileNotFoundError` if missing) or all sorted `*.json` files in `glossary_dir` (warning and returning `[]` if absent).
+- **`_parse_glossary_content(content, suffix, name_to_translated, original_to_translated)`**:
+  - `.json` list: maps `Name -> Translated` and `Original -> Translated`.
+  - `.json` dict: maps `key -> value` into **both** `name_to_translated` and `original_to_translated`.
+  - `.txt`: splits each line on first `=`, populating **both** `original_to_translated` and `name_to_translated`.
+- **`load_glossary()` / `load_glossary_async()`**: Sync and `aiofiles` async wrappers returning `(name_to_translated, original_to_translated)`.
+- **`_extract_old_pairs(original_data, translated_data)`**, **`load_old_translations()` / `load_old_translations_async()`**: Pairs same-named JSON files across `input_dir` and `translated_dir`, aligning entries by `key`/`Name` to return `{original_text: translated_text}`.
+- **`get_translated_by_name(name, name_to_translated)`**: Direct lookup by entry `Name`.
+- **`find_original_matches(text, original_to_translated) -> list[tuple[str, str]]`**: Substring search returning all `(orig, trans)` pairs where `orig in text`, sorted longest `orig` first.
+
+#### Structured Candidate Extraction
+- **`_CANDIDATE_PREFIX_RULES`**: 23 key prefixes mapped to 4 categories:
+  - `characters`: `Character/`, `CharacterTitle/`, `CombatCharacter/Name/`, `CombatCharacter/Title/`, `PlayerInfo/Lover/`, `PlayerInfo/Title/`, `EnemyTeam/`.
+  - `martial_arts`: `Book/Name/`, `CombatSkill/Name/`, `BattleSkill/Name/`, `BattleSkill/Brother1/`, `PlayerTalent/Name/`.
+  - `locations`: `Position/Name/`, `Position/title/`, `MapPosition/Name/`, `Facility/Name/`, `Facility/Title/`.
+  - `items_lore`: `Equip/Name/`, `Misc/Name/`, `_Misc/Name/`, `Special/Name/`, `Library/Title/`, `Flag/Name/`.
+- **`_should_skip_candidate(text) -> bool`**: Filters out empty text, `SPECIAL_CHARS`, `ANONYMOUS_CHARACTER_NAMES`, strings containing `{title}` or `{{title}}`, and strings with no Unicode letter (`unicodedata.category(ch).startswith("L")`) after stripping `{...}` placeholders.
+- **`_build_character_context()` & `_build_candidate_context()`**: Attaches paired game context:
+  - Characters: companion title/name, `CharacterIntro0..4`, and flowchart `zh_title`, `gender`, `aliases`, `traits`.
+  - Positions: companion `Position/title` or `Position/Name` + `Position/desc` (with case-insensitive fallback).
+  - Facilities: deduplicated `Facility/Effect/<id>` (and `<base_id>` before `_`), filtering out header-only `"【效果】"`.
+  - Skills/Items/Books/etc.: paired `*/Desc/<id>` (with `BattleSkill/Brother1/` falling back to `BattleSkill/Desc/brother1`).
+- **`extract_game_glossary_candidates(input_dir, flowchart=None) -> list[dict[str, str]]`**: Scans all `ChineseSimplified` JSONs in `input_dir`, emits deduplicated `{"Name", "Original", "Category", "Context"}` candidates, and backfills any unemitted non-anonymous characters/titles from `flowchart.characters`.
+
+#### Pre-Flight Auto-Check & Wave-Ordered Sync
+- **`build_glossary_term_prompt(original_text, category, context="", glossary_matches=None)`**: Builds a domain-specific wuxia Vietnamese glossary prompt including category guidance, paired context, and standardized component sub-terms.
+- **`_resolve_sync_target_paths(glossary_file_path, glossary_dir)`**: Maps `.txt` -> `(stem.json, given.txt, given.txt)`, `.json` -> `(given.json, stem.txt, None)`, or default -> `(glossary_dir/glossary.json, glossary_dir/glossary.txt, None)`.
+- **`_load_existing_glossary_entries(...)`**: Loads target JSON (migrating legacy dict or `entries` wrapper formats and flagging `format_migrated=True`), falls back to `.txt` seed when target JSON is missing, and merges auxiliary `*.json` files when using the default `glossary_dir`.
+- **`_match_curated_character(name, curr_orig, curated_base_zh)`**: Resolves curated Vietnamese names for `Character/<cid>` and `CombatCharacter/Name/<cid>` while guarding against `ANONYMOUS_CHARACTER_NAMES`, `"narrative"`, and variant IDs (`<base_id>_...`) whose Chinese name differs from the base character's canonical `zh_name`.
+- **`_translate_glossary_wave(...)`**: Deduplicates pending candidates by `Original`, reuses any translation produced earlier in the sync, groups remaining terms by `Original`, injects sub-term `find_original_matches()` (excluding self-match) into `build_glossary_term_prompt()`, and runs `engine.translate_text()` concurrently under a semaphore. Failed or empty results (`succeeded=False`) increment `stats["failed"]` and are never written to the glossary.
+- **`async autocheck_and_sync_glossary(...) -> tuple[dict[str, str], dict[str, str], dict[str, int]]`**:
+  1. **Outdated check**: Invalidates any existing `Name` whose `Original` Chinese text changed (`outdated_names`).
+  2. **In-sync & deterministic reuse**: Counts unchanged entries (`in_sync`), reuses active translations by `Original` (`reused`), and matches `CURATED_CHARACTERS` (`reused`).
+  3. **Wave-ordered LLM translation**: Translates **Wave 1 (`characters`)** completely before **Wave 2 (non-characters)** so compound martial arts, locations, and items automatically receive newly standardized character names as sub-term hints.
+  4. **Persistence**: Writes UTF-8 JSON list (`ensure_ascii=False`) and deduplicated escaped TXT (`\r`/`\n` -> `\\r`/`\\n`) whenever modified or missing.
+  5. **Character sync**: Calls `sync_characters_from_glossary()` and `sync_matrix_characters()`, rewriting `story_flowchart.json` and `relationship_matrix.json` on disk when `vi_name` updates occur.
+
+---
+
+### 6. `src/unity_assets.py`
+
+Pure-Python reader, extractor, repacker, and patch manager for Unity `2020.3.49f1` (`SerializedFile` format `v22`) assets.
+
+#### Constants & Data Models
+- **`LEAN_CSV_SIG`**: 28-byte binary signature matching LeanLocalization's `LeanLanguageCSV` separator fields (`" = "`, `"\\n"`, `" // "`, empty string, each length-prefixed and 4-byte aligned).
+- **`SerializedType(class_id, is_stripped, script_type_index)`**, **`ObjectInfo(path_id, byte_start, byte_size, type_id)`**, **`SerializedFile`** (with `get_object_bytes(obj)`), **`LeanLanguageCSVData(language, prefix_bytes, entries)`**.
+
+#### Binary Alignment & SerializedFile Parsing
+- **`_align4(value)`** (`(value + 3) & ~3`) and **`_pack_aligned_string(text)`** (little-endian `uint32` UTF-8 byte length + UTF-8 bytes + `0..3` NUL padding bytes).
+- **`parse_serialized_file(source) -> SerializedFile`**:
+  - Validates minimum 48-byte header, big-endian `version == 22`, and `endian == 0` (little-endian body).
+  - Unpacks big-endian `meta_size`, `file_size`, `data_offset`, `unknown` at offset `20` (`>IQQQ`) and verifies bounds.
+  - Reads NUL-terminated `unity_version` starting at offset `48`, followed by little-endian `platform`, `has_type_tree` (must be `0`), and `type_count` (`<iBi`).
+  - Parses each `SerializedType` (`<iBh`), skipping 16-byte script hash when `class_id == 114 or class_id < 0` plus 16-byte type hash.
+  - Reads `obj_count`, aligns to a 4-byte boundary (`table_pos = _align4(p)`), validates `table_pos + obj_count * 24 <= data_offset`, and unpacks each 24-byte `ObjectInfo` (`<qQII`) with full range verification.
+
+#### `LeanLanguageCSV` Parsing & Serialization
+- **`_extract_preceding_language(obj_bytes, sig_idx) -> str`**: Scans backward in 4-byte word steps (up to 64 words) from `sig_idx` for a valid `<I` length `1..128` whose `pos + 4 + _align4(slen) == sig_idx`, with all-zero padding bytes and printable UTF-8 content.
+- **`parse_lean_language_csv(obj_bytes) -> LeanLanguageCSVData | None`**: Returns `None` if `LEAN_CSV_SIG` is absent; extracts `language`, reads `<I` `entry_count` and `(name, text)` 4-byte-aligned UTF-8 pairs, and asserts exact byte consumption (`p == len(obj_bytes)`). Preserves `prefix_bytes = obj_bytes[:sig_end]`.
+- **`serialize_lean_language_csv(prefix_bytes, entries) -> bytes`**: Emits `prefix_bytes` + `<I` entry count + `_pack_aligned_string(name) + _pack_aligned_string(text)` for each entry.
+
+#### Extraction, Repacking & Patch Management
+- **`_iter_level_asset_names(mortal_data_dir)` & `_resolve_clean_asset_path(mortal_data_dir, asset_name)`**: Lists logical `level*` asset names (skipping `.resS`, `.resource`, `.meta`, `.txt`, `.json`) and always prefers `<asset>.bak` over `<asset>` when reading source assets for patching.
+- **`extract_lean_local_jsons(mortal_data_dir, output_dir, language="ChineseSimplified") -> list[Path]`**: Scans `level*` files, extracts matching `LeanLanguageCSV` objects, names output files `<asset>_<path_id:05d>_<sanitized_category>.json`, and embeds `"Language"`, `"AssetFile"`, `"PathId"`, and `"entries": {"Array": [...]}`.
+- **`_match_translated_jsons(mortal_dir, json_dir)`**: 3-tier target resolution:
+  1. Exact `"AssetFile"` + integer `"PathId"` JSON metadata.
+  2. Filename regex `^(level\d+|sharedassets\d+\.assets|resources\.assets)_0*(\d+)`.
+  3. Fallback index matching `(entry_count, first_entry_name)` + language across clean `level*` assets.
+- **`_rebuild_serialized_file(sf, updates_by_path_id) -> tuple[bytes, int, int]`**:
+  - Copies header/metadata up to `sf.data_offset`; packs every object into `data_buf` with **8-byte alignment** between objects (`i > 0`).
+  - For patched objects: replaces entries directly when names/order match exactly, or merges via `dict(incoming)` preserving original order/untranslated entries otherwise.
+  - Updates each 24-byte `ObjectInfo` entry (`new_byte_start`, `len(new_obj_bytes)`) in `table_pos` and rewrites `new_file_size` in the big-endian header at offset `20`.
+  - **Mandatory verification**: Immediately calls `parse_serialized_file(rebuilt)` and verifies `file_size`, object count, and every patched `LeanLanguageCSV` entry list before returning.
+- **`_render_patch_scripts(asset_names)`**: Generates `install_patch.sh`, `uninstall_patch.sh`, `install_patch.bat`, `uninstall_patch.bat`, and `README_PATCH.txt`.
+- **`build_patched_assets(mortal_data_dir, translated_json_dir, output_patch_dir, create_zip=False, zip_path=None)`**: Rebuilds patched assets into `<output_patch_dir>/Mortal_Data/`, writes installer scripts (`chmod 0o755` for `.sh`), and optionally creates a `ZIP_DEFLATED` archive (`lom_vietnamese_patch.zip`). Never modifies `mortal_data_dir`.
+- **`install_patch(mortal_data_dir, translated_json_dir=None, patch_dir=None, backup=True)`**: Installs from an existing `patch_dir` or builds into a `tempfile.TemporaryDirectory` first, then copies assets via `_copy_patched_assets_into_game()` creating `<asset>.bak` only if missing (never overwriting an existing clean backup).
+- **`restore_backup(mortal_data_dir)`**: Restores all `*.bak` files back to their original names via `shutil.copy2` and deletes the `.bak` files.
+
+---
+
+### 7. `src/story_flowchart.py`
+
+Parses *Legend of Mortal*'s embedded Lua story scripts, builds the character catalog, and provides O(1) sliding-window dialogue context lookup.
+
+#### Constants & Data Models
+- **`ANONYMOUS_CHARACTER_NAMES`**: `{"？？？", "???", "蒙面人", "少女", "玄衣少年", "斗笠人", "商人", ""}`.
+- **`CURATED_CHARACTERS`**: Curated Vietnamese names (`vi_name`), genders, and character trait summaries for 39 core characters (including `player`, `master`, `brother1..4`, `sister`/`sister1`, `girl1..9`, key `special*` NPCs, and `narrative`).
+- **`normalize_story_key(key)`**: Ensures non-empty keys start with `"Story/"`.
+- **Pydantic Models**: `CharacterInfo`, `RelationshipDelta`, `DialogueLineNode` (validates/normalizes `key`), `ScriptNode`, `LineContext`, and `StoryFlowchart`.
+
+#### `StoryFlowchart` Indexing & Lookup
+- **`rebuild_index()` / `_lookup(key)`**: Maintains private `_index_by_key: dict[str, tuple[str, int]]` (automatically rebuilt if `len(self.scripts)` changes) for O(1) lookup by normalized key.
+- **`get_line_context(key, window=4, lookahead=1) -> LineContext | None`**:
+  - Walks backward along `prev_key` up to `window` steps (reversing into chronological order) and forward along `next_key` up to `lookahead` steps.
+  - **Cycle safety**: Tracks `visited` / `visited_next` sets and verifies each neighbor stays within the same `script_id` so loops or corrupted links cannot cause infinite traversal.
+- **`to_json_file()` / `from_json_file()`**: UTF-8 JSON persistence (`ensure_ascii=False`).
+
+#### `parse_lua_story_script(script_id: str, lua_text: str) -> ScriptNode`
+- **State machine**: Tracks `on_stage`, `char_moods`, `custom_names`, `current_dialog_type`, `current_speaker`, `branch_path`, `last_key_in_branch`, `var_sources`, `choose_tables`, `option_tables`, `block_stack`, and `pending_tails`.
+- **Comment handling**: Captures `--index:O_...` option markers *before* stripping Lua inline comments outside single/double quotes via `_strip_lua_inline_comment()`.
+- **Branch snapshots (`_BranchSnapshot` & `_IfFrame`)**:
+  - Single-line `if ... then ... end` statements do not push a frame.
+  - Multi-line `if` pushes an `_IfFrame(kind="if", snapshot=make_snapshot())` and appends a derived branch segment (`_derive_branch_segment`) to `branch_path`.
+  - `elseif` / `else` record the outgoing branch tail `(set(on_stage), last_key_in_branch, current_branch_terminal)`, restore `frame.snapshot`, and switch `branch_path`.
+  - `for` / `while` / `function` push `kind="other"` frames so their matching `end` does not prematurely close an enclosing `if`.
+  - `end` pops the frame; for `if` frames, restores parent `branch_path`, unions `on_stage` across non-terminal branches (branches without `SetNextScript` / `endgamepanel.Open`), and records non-terminal branch tail keys into `pending_tails` so the first line after `end` links all converging branches' `next_key`.
+- **Command & dialogue extraction**: Parses `stage.show`/`hide`, `LoadCharacterPortrait`/`GetPortrait`, `characters.SetName`, `setsaydialog`, `setcharacter`, `statmodifymanager.Character`/`AddFlag`, `luamanager.SetNextScript`, `endgamepanel.Open`, and `say(luamanager.GetStoryText(...))`. Infers `line_type` via `_infer_line_type()` (`T_` -> thought, `N_` -> narrative, `O_` -> option, `D_` -> dialogue, else current `setsaydialog` type).
+
+#### Unity Asset Extraction & Character Sync
+- **`_scan_unity_v22_objects(asset_path)`**, **`_read_aligned_utf8(buf, offset)`**, **`_extract_lean_csv_chinese_simplified(level_path)`**: Self-contained Unity v22 reader used to scan `resources.assets` (`class_id == 49` TextAssets), `level0` (`ChineseSimplified` `LeanLanguageCSV`), and `globalgamemanagers.assets`.
+- **`_extract_checkpoint_titles(ggm_assets_path)`**: Reads `class_id == 114` checkpoint MonoBehaviours (`44..1024` bytes) starting at offset `28` to map entry script IDs and checkpoint prefixes (`_CHECKPOINT_ID_RE`) to Chinese scene titles.
+- **`_build_characters_catalog(level0_strings, fungus_raw)`**: Combines `Character/*`, `CharacterTitle/*`, `CombatCharacter/*`, `CharacterIntro0/*`, and relaxed-JSON-parsed `fungus_character_name` (stripping trailing commas, mirroring `sister` aliases to `sister1`), seeds `CURATED_CHARACTERS`, resolves base IDs (`_resolve_curated_base`), and infers missing genders (`_infer_gender_from_info`).
+- **`extract_story_flowchart_from_mortal_data(mortal_data_dir) -> StoryFlowchart`**: Scans `resources.assets` for scripts matching `_STORY_SCRIPT_MARKERS`, preferring localized versions containing `luamanager.GetStoryText` when duplicate TextAsset names exist; parses every script and attaches checkpoint titles.
+- **`resolve_character_vi_name()` & `sync_characters_from_glossary()`**: Looks up `Character/<cid>`, `CombatCharacter/Name/<cid>`, and non-anonymous `zh_name` in glossary maps and updates `cinfo.vi_name` across `flowchart.characters`, returning the updated count.
+
+---
+
+### 8. `src/relationship_matrix.py`
+
+Resolves Vietnamese wuxia pronoun rules (*xưng hô*) per directed character pair and story stage.
+
+#### Data Models & Constants
+- **`PronounRule`**: `stage_id`, `self_pronoun`, `target_pronoun`, `third_person`, `tone`, `notes`.
+- **`PairRelationship`**: `speaker_id`, `listener_id`, `interaction_count`, `scripts_with_deltas`, `default`, `stages`, `script_stage_map`.
+- **`DEFAULT_ARCHETYPES`**: 7 reusable archetypes (`default`, `disciple`, `master`, `friend`, `lover`, `enemy`, `betrayed`).
+- **`_curated_pair_specs()`**: Hand-crafted multi-stage wuxia pronoun definitions for key directed pairs (protagonist `player` <-> `master`, `brother1..4`, `sister`/`sister1`, `girl1..9`, `special3`, `special999`, `special102`, `special103`, plus key Đường Môn and Diệp family inter-character pairs).
+
+#### `RelationshipMatrix.resolve_pair(speaker_id, listener_id, script_id=None, branch_path=None) -> PronounRule | None`
+- **Pair lookup with base-ID fallback**:
+  1. Exact `f"{speaker_id}->{listener_id}"`.
+  2. Splits variant suffixes on first `_` (`base_speaker`, `base_listener`) and checks `base_speaker->listener_id`, `speaker_id->base_listener`, then `base_speaker->base_listener`.
+- **Stage resolution priority**:
+  1. `pair.script_stage_map.get(f"{script_id}#{branch_path}")` (when `branch_path != "main"`).
+  2. `pair.script_stage_map.get(script_id)`.
+  3. Case-insensitive substring match of any key in `pair.stages` inside `branch_path`.
+  4. Resolves matched `stage_id` against `pair.stages`, then `self.archetypes`, falling back to `pair.default`.
+
+#### `_default_rule_for_pair(speaker_id, listener_id, characters) -> PronounRule`
+- Heuristic fallback for uncurated pairs: checks `master` / `"掌门"` in `zh_title`, `trainee*` <-> Đường Môn seniors, listener/speaker gender, and finally neutral wuxia (`tại hạ / ta` -> `các hạ / ngươi`).
+
+#### `build_matrix_from_flowchart(flowchart, glossary_name_map=None) -> RelationshipMatrix`
+- Summarizes all characters (optionally overriding `vi_name` from `glossary_name_map`).
+- Counts directed `(speaker, listener)` interactions across all non-narrative dialogue lines and records `scripts_with_deltas` where either character has a `RelationshipDelta`.
+- Merges observed pairs with `_curated_pair_specs()`, sorts descending by `interaction_count` then `(speaker_id, listener_id)`, and populates `RelationshipMatrix`.
+
+#### `sync_matrix_characters(matrix, flowchart, name_to_translated, original_to_translated) -> int`
+- Updates `matrix.characters[cid]["vi_name"]` from glossary maps (falling back to non-anonymous `flowchart.characters[cid].vi_name`), adds any missing characters from `flowchart`, and also refreshes matrix-only characters not present in `flowchart`. Returns total changed entries.
+
+---
+
+### 9. `src/utils.py`
+
+Shared text normalization, schema parsing, special-token definitions, and LLM prompt assembly.
+
+- **`preprocess_text(text: str) -> str`**: Strips outer whitespace and replaces `\r` -> `[|]` and `\n` -> `[||]` so in-game line breaks survive LLM generation intact.
+- **`postprocess_text(text: str, for_json: bool = True) -> str`**:
+  - Strips whitespace, restores `[|]` -> `\r` and `[||]` -> `\n`, removes stray markdown `**`, collapses `\n\n` -> `\n` and `\\n\\n` -> `\\n`, and strips leading `"Đây là bản dịch:\n"`.
+  - When `for_json=True`: converts literal `\\r`/`\\n` to real `\r`/`\n` characters.
+  - When `for_json=False`: escapes real `\r`/`\n` to literal `\\r`/`\\n` for single-line `.txt` pair files.
+- **`parse_json_entries(data: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]`**: Supports both `{"entries": {"Array": [...]}}` (`is_array_format=True`) and `{"entries": [...]}` (`is_array_format=False`); returns `([], False)` for missing/invalid structures.
+- **`SPECIAL_CHARS`**: `["？？？", "{{title}}", "???", "[{{0}}]", "[{0}]", "[|]", "[||]", "……。", "……！"]` — short-circuited verbatim during translation.
+- **`build_translation_prompt(original_text, raw_translation=None, glossary_matches=None, story_context=None) -> str`**:
+  - Composes `START_PROMPT` + `STORY_CONTEXT_PROMPT` + `RULES_PROMPT`.
+  - When `raw_translation` is present, appends Rule 9: `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` if `story_context` is non-empty, else `IMPROVE_RULE_PROMPT`.
+  - Appends optional sections in order: story context & pronoun rules, matched glossary `- orig=trans` list, `"Văn bản cần được dịch:"`, and optional `"Bản dịch thô để tham khảo:"`.
+
+---
+
+### 10. `src/logger.py`
+
+Singleton logging utility (`logger = TranslationLogger()`) designed for zero import-time file I/O and safe console coexistence with `tqdm` progress bars.
+
+- **Custom Level**: `TRANSLATION = 25` (between `INFO=20` and `WARNING=30`).
+- **Third-Party Noise Suppression**: Clamps `"LiteLLM"`, `"litellm"`, `"httpx"`, and `"httpcore"` loggers to `logging.WARNING` on initialization.
+- **`enable_file_logging(log_dir=None) -> Path`**: Idempotently creates `logs/` (or `log_dir`) and attaches a `DEBUG`-level UTF-8 `FileHandler` named `translation_<YYYYMMDD_HHMMSS>.log`.
+- **`mask_api_key(api_key) -> str`**: Returns `"<none>"` if falsy, `"***"` if `len <= 14`, else `f"{api_key[:6]}...{api_key[-4:]}"`.
+- **Console Methods (`info`, `translation`, `warning`, `error`, `critical`)**: Log to Python's `logging` handlers AND emit to stdout via `tqdm.write(..., nolock=False)` so progress bars are never corrupted (`debug()` writes only to file handlers).
+- **`translation_detail(...)`**: Logs per-entry duration, `Name`, `Original`, optional `Raw Translation` (in `improve` mode), and `Final Output` at `TRANSLATION` level.
+- **`run_summary(...)`**: Computes `new_translations = max(0, total_translations - from_cache - from_glossary - from_reuse_translation - empty_lines - special_chars - failed)` and logs the formatted summary table.
+
+---
+
+### 11. `src/main.py`
+
+CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync, and the async producer-consumer file pipeline.
+
+#### `async file_producer(file_paths, queue, semaphore, progress_bar, mode, translated_dir)`
+- **Algorithm**:
+  1. In `improve` mode, pre-indexes `translated_dir/*.json` by filename.
+  2. For each file (bounded by `semaphore = asyncio.Semaphore(max_concurrent_file_opens)`):
+     - **4096-byte fast scan**: Reads first `4096` bytes via `aiofiles`.
+     - If regex `"Language"\s*:\s*"ChineseSimplified"` matches -> reads remainder of file.
+     - Else if regex `"Language"\s*:\s*"([^"]+)"` matches another language -> skips immediately without reading the rest of the file.
+     - **Full-file fallback**: If `"Language"` does not appear in the first 4096 bytes, reads the entire file, parses with `json.loads()`, and verifies `data.get("Language") == "ChineseSimplified"` (skipping invalid JSON or non-matching languages).
+  3. In `improve` mode, reads the matching raw file if found (or warns and proceeds original-only).
+  4. Enqueues `(original_file_path, original_content, translated_file_path, translated_content)`.
+
+#### `async file_consumer(queue, ...)`
+- Loops indefinitely pulling tuples from `queue`, awaiting `process_json_file(...)`, updating the file progress bar, and calling `queue.task_done()` inside `finally`.
+
+#### `build_parser() -> argparse.ArgumentParser`
+- Defines all `lom-translate` CLI flags (`-c/--config-file`, `-m/--mode`, `-id/--input-dir`, `-od/--output-dir`, `-rd/--raw-dir`, `-jod`, `-dod`, `-pod`, `-gf/--glossary-file`, `--no-auto-glossary`, `-old/--old-dir`, `-olf/--old-file`, `-ff/--flowchart-file`, `-rf/--relationship-file`, `-dw/--dialogue-window`, `--provider`, `--tier`, `--model`).
+
+#### `async main_async(argv=None)` & `main(argv=None)`
+- **Precedence & Validation**:
+  1. Loads `config = load_config(args.config_file)` and merges CLI flags over `[run]` defaults.
+  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode).
+  3. Calls `logger.enable_file_logging()` **only after all validation succeeds** (so `--help` and bad CLI flags never create `logs/`).
+- **Output setup & context loading**:
+  - Skips creating `output_dir/(json, details, pairs)` in `glossary` mode.
+  - Lazily imports and loads `StoryFlowchart` and `RelationshipMatrix` (explicit CLI flags fail fast via `parser.error`; config paths warn and continue on missing/corrupt files).
+- **Pre-flight glossary sync**:
+  - Active when `mode == "glossary"` or `(run_cfg.auto_sync_glossary and not args.no_auto_glossary)`.
+  - Runs `autocheck_and_sync_glossary()`, logs sync stats, and returns immediately when `mode == "glossary"`.
+- **Pipeline execution & persistence**:
+  - Loads remaining caches concurrently via `asyncio.gather()`.
+  - Launches `producer_task` and `consumer_task`, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
+  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), then logs `logger.run_summary(...)`.
+
+---
+
+## Tooling Scripts (`tool/`)
+
+### 12. `tool/unpack_game.py` (`lom-unpack-game`)
+
+- **`build_parser()`**: Flags `-md/--mortal-data-dir` (required), `-od/--output-json-dir` (`Resource/LeanLocalJson`), `-ff/--flowchart-file` (`Resource/story_flowchart.json`), `-rf/--relationship-file` (`Resource/relationship_matrix.json`), `--language` (`ChineseSimplified`), `-gf/--glossary-file`, `--skip-json`, `--skip-flowchart`, `--skip-relationship`.
+- **`main(argv=None) -> dict[str, Any]`**:
+  1. Extracts `LeanLanguageCSV` JSONs via lazy-imported `extract_lean_local_jsons()` unless `--skip-json`.
+  2. Builds and writes `StoryFlowchart` via `extract_story_flowchart_from_mortal_data()` unless `--skip-flowchart`.
+  3. Builds and writes `RelationshipMatrix` via `build_matrix_from_flowchart()` (optionally enriched with `load_glossary()`) unless `--skip-relationship` or `--skip-flowchart`.
+- **`main_cli(argv=None)`**: Console script entry point.
+
+### 13. `tool/patch_game.py` (`lom-patch-game`)
+
+- **`build_parser()`**: Flags `--mode {build,install,restore}` (default `build`), `-md/--mortal-data-dir` (required), `-jd/--json-dir` (`translated_output/json`), `-opd/--output-patch-dir` (`patch_output`), `-pd/--patch-dir`, `--zip`.
+- **`main(argv=None) -> dict[str, Any]`**:
+  - `build`: Calls `build_patched_assets(..., create_zip=args.zip)`.
+  - `install`: Calls `install_patch(..., patch_dir=..., backup=True)` when `-pd` is set, otherwise builds and installs directly from `--json-dir`.
+  - `restore`: Calls `restore_backup(mortal_data_dir=mortal_dir)`.
+- **`main_cli(argv=None)`**: Console script entry point.
+
+### 14. `tool/build_story_flowchart.py` (`lom-build-flowchart`)
+
+- **`build_parser()`**: Flags `-md/--mortal-data-dir` (required), `-o/--output` (`Resource/story_flowchart.json`), `--compact` (minified JSON with `indent=None`).
+- **`main(argv=None) -> StoryFlowchart`**: Calls `extract_story_flowchart_from_mortal_data()`, serializes with `to_json_file()`, and prints script, line, relationship-delta, and ending counts.
+- **`main_cli(argv=None)`**: Console script entry point.
+
+### 15. `tool/build_relationship_matrix.py` (`lom-build-matrix`)
+
+- **`_load_story_text_lookup(json_dir)`**: Loads `Story/*` Chinese text from `ChineseSimplified` JSONs in `json_dir` for sample dialogue context.
+- **`_extract_json_object(raw_text)`**: Extracts the first flat JSON object (`\{[^{}]*\}`) from an LLM response and parses it via `json.loads()`.
+- **`async enrich_matrix_with_llm(matrix, flowchart, engine, max_pairs=20, story_texts=None, ...)`**:
+  - Uses task `analyze_relationships` if defined in `config.toml`, falling back to `translate`.
+  - Collects up to 3 sample dialogue snippets per pair and refines the top `max_pairs` interacting pairs (`interaction_count > 0`), updating `pair.default` and `pair.stages["default"]` only when `result.succeeded` and both `self_pronoun` and `target_pronoun` are non-empty.
+- **`main(argv=None) -> RelationshipMatrix`**: Loads `StoryFlowchart`, optionally loads glossary names, calls `build_matrix_from_flowchart()`, optionally runs `asyncio.run(enrich_matrix_with_llm(...))`, and writes `relationship_matrix.json`.
+- **`main_cli(argv=None)`**: Console script entry point.
+
+### 16. `tool/improve_glossary.py` (`lom-improve-glossary`)
+
+- **`async improve_glossary_prompts(glossary_file_path, engine, ..., max_concurrent=None) -> list[dict[str, str]]`**:
+  - Supports both JSON lists and `parse_json_entries()` dicts; skips entries missing `Original` or `Translated`.
+  - Builds improvement prompts via `build_translation_prompt(original_text, raw_translation=raw_translation)`.
+  - Runs `engine.translate_text(..., task_name="improve_glossary")` concurrently under `asyncio.Semaphore(max_concurrent)` (defaulting to primary route's `max_concurrent` or `5`).
+  - Returns records shaped `{"Name", "Original", "RawTranslated", "Translated"}`.
+- **`async main(argv=None)` & `main_cli(argv=None)`**: Validates `-gf/--glossary-file`, loads config/routes, lazily enables file logging, runs `improve_glossary_prompts()`, and writes `<output_dir>/improved_glossary_prompts_<stem>.json` (`indent=4`, `ensure_ascii=False`).
+
+### 17. `tool/create_glossary.py`
+
+- **`text_process(text)`**: Escapes `\n`/`\r` to literal `\\n`/`\\r` and strips whitespace.
+- **`load_entries(json_path)`**: Reads `entries.Array` into `{Name: Text}`.
+- **`create_grossary(original_json_path, translated_json_path, output_json_path, output_txt_path)`** *(note exact function spelling in source)*: Aligns a single original/translated JSON pair into JSON list + `original=translated` TXT.
+- **`create_aggregated_glossary(src_folder, tgt_folder, output_json_path, output_txt_path, skip_keys)`**: Iterates `ChineseSimplified` JSONs in `src_folder`, matches filenames in `tgt_folder`, skips any `Name` containing a token in `skip_keys` (CLI default: `{"Desc", "desc", "intro", "Intro", "Dialog", "dialog", "talking", "Talking"}`), writes aggregated JSON list, and writes deduplicated TXT lines via `dict.fromkeys()`.
+
+### 18. `tool/filter_entries_by_category.py`
+
+- **`get_entry_categories(entries) -> set`**: Classifies entries into `"Story"` (`"Story/" in name`), `"LegendInfo"` (`"LegendInfo/" in name`), or `"Other"`.
+- **`filter_json_by_entry_category(src_folder, dst_base_folder)`**: Reads `entries.Array` from each JSON in `src_folder` and copies (`shutil.copy2`) the file into `<dst_base_folder>/<category>/` for every matching category (a file containing mixed categories is copied into each matching subfolder).
+
+### 19. `tool/filter_languages.py`
+
+- **`filter_json_by_language(src_folder, dst_base_folder)`**: Parses each `*.json` in `src_folder`, reads `data.get("Language", "Unknown")`, and copies (`shutil.copy2`) the file into `<dst_base_folder>/<language>/`.
+
+### 20. `tool/convert_translation_details.py`
+
+- **`convert_old_to_new_format(old_data: dict[str, dict[str, str]]) -> list[dict[str, str]]`**: Converts legacy `{Name: {"original": ..., "final": ..., "raw"?: ...}}` dicts into `[{"Name", "Original", "Translated", "Raw"?}]` lists.
+- **`main()`**: CLI (`--input-file`, `--output-file`) validating input existence and dict structure, then writing UTF-8 JSON (`ensure_ascii=False, indent=2`).
+
+### 21. `tool/translation_mapper.py`
+
+- **`load_entries(json_path)`**: Loads entries via `parse_json_entries()` (supporting both `entries.Array` and direct `entries` list).
+- **`map_translation_context(json_path, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Maps each entry to `{"original_text", "raw_translated_text", "glossary_matches"}` using `find_original_matches()`.
+- **`map_all_files(input_dir, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Runs `map_translation_context()` across sorted `input_dir/*.json`.
+- **`main(argv=None)`**: CLI (`-c/--config-file`, `--input-dir`, `--glossary-file`). When `--input-dir` is provided without `-c`, skips `load_config()` completely so the tool can run without a `config.toml`; otherwise loads `config.toml` for default `input_dir`, `glossary_dir`, and `glossary_file`. Prints mapped results per file to stdout.
+
+---
+
+## Related Documentation
+
+- [System Architecture](./architecture.md)
+- [Modules & Repository Map](./modules.md)
+- [Configuration Guide](./configuration.md)
+- [CLI Usage](./cli-usage.md)
+- [Game-Text Integrity](./game-text-integrity.md)
+- [Testing & Quality Gate](./testing.md)

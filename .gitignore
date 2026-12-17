@@ -59,8 +59,10 @@ old_code/
 !src/
 !tool/
 !tests/
+!docs/
+!research/
 !pyproject.toml
-!GEMINI.md
+!AGENTS.md
 !README.md
 !.gitignore
 !.env.template

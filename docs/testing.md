@@ -1,0 +1,252 @@
+# Testing & QA Guide
+
+This guide covers how to run the automated test and lint suites for `lom-vie-translate`, catalogs all 55 unit and integration tests across the 9 test modules, and documents the testing architecture and patterns used across `tests/`.
+
+> **Strict Environment Rule:** Always execute `pytest` and `ruff` via `.venv/bin/...` or `uv run ...`. Never invoke system `python`, `python3`, or `pip` directly.
+
+---
+
+## 1. Running Tests & Linting
+
+Ensure development dependencies are installed first (`uv sync --group dev`; see [Contributing Guide](./contributing.md)).
+
+### Common Commands
+
+```bash
+# Run the full test suite with verbose per-test output
+.venv/bin/pytest -v
+
+# Run a single test module
+.venv/bin/pytest -v tests/test_translator.py
+
+# Run a single test function
+.venv/bin/pytest -v tests/test_unity_assets.py::test_parse_lean_language_csv_rejects_trailing_bytes
+
+# Filter tests by keyword expression
+.venv/bin/pytest -v -k "flowchart or matrix"
+
+# Collect and list all test IDs without running them
+.venv/bin/pytest --collect-only -q
+
+# Run the Ruff linter (must exit 0 before every commit)
+.venv/bin/ruff check .
+
+# Equivalent execution via uv run
+uv run pytest -v
+uv run ruff check .
+```
+
+### Pytest Configuration (`pyproject.toml`)
+
+```toml
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+```
+
+Because `asyncio_mode = "auto"` is configured in `pyproject.toml`, `async def test_*` functions are automatically discovered and executed by `pytest-asyncio` without needing an explicit `@pytest.mark.asyncio` decorator.
+
+---
+
+## 2. Complete Testcase Catalog (9 Files, 55 Tests)
+
+All 55 tests below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required).
+
+### 2.1 `tests/test_config.py` (9 tests)
+
+Validates Pydantic v2 TOML schema loading, route validation, key fallback semantics, model ID resolution, CLI route overrides, and zero import-time side effects in `src/config.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 1 | `test_template_config_loads_and_validates` | `config.toml.template` loads cleanly with `load_env=False`, contains expected providers (`local_openai`, `gemini`, `openrouter`) and tasks (`translate`, `improve`, `improve_glossary`), and resolves the default 4-route `translate` chain with `max_global_retries == 3`. |
+| 2 | `test_invalid_provider_raises_value_error` | Referencing an unknown provider in a task route raises `ValueError` (`unknown provider`). |
+| 3 | `test_invalid_tier_raises_value_error` | Referencing an unknown tier under a valid provider raises `ValueError` (`unknown tier`). |
+| 4 | `test_invalid_model_raises_value_error` | Referencing an unknown model alias in a fallback route raises `ValueError` (`unknown model`). |
+| 5 | `test_disallowed_tier_raises_value_error` | Pairing a model with a tier excluded by `allowed_tiers` raises `ValueError` (`not allowed for model`). |
+| 6 | `test_parse_api_keys_and_key_fallback_semantics` | `parse_api_keys` handles `None`, blanks, whitespace, and comma-separated keys; keyless `local_openai` falls back to `default_api_key` (`uses_default_key=True`, `requires_api_key=False`), env keys override `default_api_key`, and cloud tiers without env keys set `requires_api_key=True` with `api_keys=[]`. |
+| 7 | `test_model_suffix_and_tier_model_ids_precedence` | `tier.model_suffix` (e.g., `:free` on OpenRouter) appends automatically, while explicit `model.tier_model_ids[tier]` overrides `model_id + model_suffix`. |
+| 8 | `test_resolve_task_routes_with_overrides_and_deduplication` | CLI overrides (`provider`, `tier`, `model`) prepend the overridden route, deduplicate matching fallbacks, preserve non-duplicate fallbacks, and raise `ValueError` on invalid tiers or unknown tasks. |
+| 9 | `test_import_src_config_has_zero_side_effects` | Importing `src.config` in a clean subprocess inside an empty temp directory (no `config.toml`, no `.env`, no `LOM_CONFIG_FILE`) exits 0 and creates zero files or directories. |
+
+### 2.2 `tests/test_file_processor.py` (9 tests)
+
+Validates async entry/file processing, multiline caching, failure-safe caching, both JSON entry schemas, `file_producer` language detection, `TranslationLogger` summary math, context-safe caching, flowchart script ordering + sliding dialogue window, and CLI flowchart flags in `src/file_processor.py`, `src/main.py`, and `src/logger.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 10 | `test_multiline_cache_hit_preserves_newlines_and_skips_duplicate_llm_call` | Identical multiline entries reuse `translation_pairs` raw strings without a duplicate LLM call, increment `from_pairs`, and preserve real `\n` (not literal `\\n`) in output JSON. |
+| 11 | `test_failed_translation_increments_failed_stat_and_is_not_cached` | When `TranslationEngine.translate_text` returns `succeeded=False`, `run_stats["failed"]` increments, original text is preserved, and the failed string is never written to `translate_pairs` so subsequent identical entries retry the engine. |
+| 12 | `test_process_and_store_results_supports_array_and_direct_list_in_improve_mode` | `_process_and_store_results` in `improve` mode matches raw translations cleanly for both `entries.Array` and direct `entries` list JSON schemas, trimming raw text into `translation_details` records. |
+| 13 | `test_file_producer_skips_english_and_queues_late_language_chinese` | `file_producer` fast-skips `English`, fast-queues `ChineseSimplified`, falls back to full JSON parse when `"Language"` appears past byte 4096 (queuing late `ChineseSimplified` and skipping late `Japanese`). |
+| 14 | `test_logger_run_summary_math_and_no_implicit_logs_dir` | `TranslationLogger.run_summary` computes `New Translations` accurately, clamps negative totals to `0`, and creates no `logs/` directory unless `enable_file_logging()` is explicitly called. |
+| 15 | `test_context_safe_caching_prevents_cross_speaker_collision_and_keeps_pairs_clean` | Identical Chinese dialogue spoken by different characters in story context uses per-file `contextual_pairs` (`{Name}::{Original}`) so speakers never collide, keeps shared `translate_pairs` clean of contextual entries, and still caches non-contextual UI entries normally. |
+| 16 | `test_process_json_file_flowchart_execution_order_and_sliding_window` | Mapped `Story/` entries execute in flowchart order (`L1 -> L2 -> L3`) regardless of source JSON order, inject live `prev_lines` (`Original => Translated`) and `next_lines` lookahead within `dialogue_window`, run unmapped UI entries alongside, and restore exact original `entries_list` index order in output JSON and `all_data_dict`. |
+| 17 | `test_process_json_file_improve_mode_with_flowchart_uses_context_aware_rule` | `improve` mode with an active flowchart switches Rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` (excluding `IMPROVE_RULE_PROMPT`), preprocesses raw linebreaks into `[|][||]`, and records original/raw/translated details accurately. |
+| 18 | `test_config_and_main_cli_flowchart_flags_and_validation` | `RunConfig` defaults (`flowchart_file=None`, `relationship_file=None`, `dialogue_window=4`), CLI parsing of `-ff`/`-rf`/`-dw`, and `SystemExit` on a missing explicit `--flowchart-file` before creating `logs/`. |
+
+### 2.3 `tests/test_glossary_and_utils.py` (7 tests)
+
+Validates text preprocessing/postprocessing, JSON schema parsing, sync/async glossary loading, longest-first glossary matching, prompt construction, and prompt data preparation in `src/utils.py`, `src/glossary.py`, and `src/prompt_preparer.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 19 | `test_preprocess_and_postprocess_preserve_markers_and_linebreaks` | `preprocess_text` converts `\r`/`\n` to `[|]`/`[||]` while keeping `{{0:N0}}`, `{title}`, `[{0}]`, and existing markers intact; `postprocess_text` strips wrapper noise (`**`, `Đây là bản dịch:\n`), restores real `\r`/`\n` when `for_json=True`, and escapes literal `\r`/`\n` when `for_json=False`. |
+| 20 | `test_parse_json_entries_array_direct_and_missing` | `parse_json_entries` handles `entries.Array` (`is_array=True`), direct `entries` list (`is_array=False`), empty containers, `None`, and malformed dicts safely. |
+| 21 | `test_load_glossary_sync_and_async_all_formats` | `load_glossary` and `load_glossary_async` load JSON list, JSON dict (populating both `name_to_translated` and `original_to_translated`), and `.txt` (`orig=trans`, ignoring malformed lines), and raise `FileNotFoundError` for missing explicit files. |
+| 22 | `test_find_original_matches_longest_first` | `find_original_matches` returns matching glossary terms sorted longest-first and returns `[]` for empty text or empty/`None` glossaries. |
+| 23 | `test_build_translation_prompt_numbering_and_optional_sections` | `build_translation_prompt` includes rules 1–8 in `translate` mode (omitting rule 9 and raw section) and appends rule 9 (`IMPROVE_RULE_PROMPT`) plus raw reference section in `improve` mode, conditionally rendering glossary terms. |
+| 24 | `test_build_translation_prompt_with_story_context_translate_and_improve` | Whitespace-only `story_context` preserves backward compatibility; non-empty `story_context` inserts the context block before glossary and target text, and switches rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` when `raw_translation` is also present. |
+| 25 | `test_prepare_prompt_data_raw_preprocessing_and_story_context` | `prepare_prompt_data` normalizes raw translations consistently with `original_text`, attaches scene/branch/ending/speaker/mood/listener/pronoun headers from `StoryFlowchart` and `RelationshipMatrix`, sets `prev_keys`/`next_keys`, and keeps unmapped UI entries clean. |
+
+### 2.4 `tests/test_glossary_autocheck.py` (8 tests)
+
+Validates structured 4-category glossary candidate extraction, 3-way pre-flight sync, wave-ordered LLM translation, failure safety, flowchart/matrix character synchronization with anonymous safeguards, and `-m glossary` / `--no-auto-glossary` CLI flows in `src/glossary.py` and `src/main.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 26 | `test_extract_game_glossary_candidates_all_categories_and_paired_context` | Extracts all 4 categories (`characters`, `martial_arts`, `locations`, `items_lore`) across both JSON formats plus flowchart characters, attaches paired bios/titles/descriptions/facility effects (filtering placeholder `【效果】`), and skips English files, `Story/` lines, anonymous names, `{title}` placeholders, blanks, numbers, punctuation, and `narrative`. |
+| 27 | `test_autocheck_in_sync_preservation_zero_llm_calls` | When all candidates are already in sync, `autocheck_and_sync_glossary` makes 0 LLM calls, preserves custom/manual glossary entries, and writes the companion `.txt` glossary. |
+| 28 | `test_autocheck_outdated_term_detection_invalidates_and_retranslates` | Detects when an existing entry's `Original` Chinese text changed, invalidates the stale mapping, re-translates only the outdated entry with paired description context, and removes the stale key from both JSON and TXT outputs. |
+| 29 | `test_autocheck_missing_terms_waves_submatches_and_failure_safety` | Reuses curated `CURATED_CHARACTERS` deterministically without LLM calls, translates characters (Wave 1) before martial arts/items (Wave 2) so compound terms receive standardized sub-term matches, deduplicates identical Chinese terms to 1 LLM call, and ensures failed (`succeeded=False`) or blank LLM outputs never poison glossary maps or disk files. |
+| 30 | `test_build_glossary_term_prompt_formats_optional_sections` | `build_glossary_term_prompt` formats category metadata, optional context block, standardized sub-term list, and target term cleanly. |
+| 31 | `test_autocheck_syncs_flowchart_and_relationship_matrix_with_anonymous_safeguard` | Syncs translated character `vi_name` into both `story_flowchart.json` and `relationship_matrix.json` in clean UTF-8 (no `\u` escapes) while guaranteeing anonymous characters (`？？？`, `蒙面人`) are never populated even if a glossary contains bogus entries for them. |
+| 32 | `test_main_async_glossary_mode_auto_preflight_and_no_auto_glossary` | End-to-end `main_async` tests for: (a) `-m glossary` creating a new glossary + syncing flowchart/matrix without creating `output_dir`, (b) `-m translate` auto-running pre-flight sync and hitting newly synced glossary terms, and (c) `--no-auto-glossary` skipping sync and leaving existing glossary files untouched. |
+| 33 | `test_main_async_glossary_fallback_to_translate_task_and_improve_autosync` | Verifies `-m glossary` falls back from `improve_glossary` to `translate` when `[tasks.improve_glossary]` is absent, and `-m improve` runs automatic pre-flight glossary sync when `auto_sync_glossary = true`. |
+
+### 2.5 `tests/test_improve_glossary.py` (2 tests)
+
+Validates the standalone glossary refinement utility in `tool/improve_glossary.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 34 | `test_improve_glossary_prompts_passes_task_and_dict_prompt_data` | Skips empty-`Original` rows, falls back to `Original` when `Name` is blank, passes `task_name="improve_glossary"`, CLI route overrides, and dict-shaped `prompt_data` containing rule 9 (`build_translation_prompt`), and returns `Name`/`Original`/`RawTranslated`/`Translated` dicts. |
+| 35 | `test_improve_glossary_prompts_integrates_with_translation_engine` | Integrates `improve_glossary_prompts` with a real `TranslationEngine` backed by mocked `litellm.acompletion`, verifying prompt contents and `num_retries=0`. |
+
+### 2.6 `tests/test_relationship_matrix.py` (3 tests)
+
+Validates wuxia Vietnamese *xưng hô* (pronoun) matrix building, stage resolution precedence, JSON persistence, and CLI `--enrich-with-llm` in `src/relationship_matrix.py` and `tool/build_relationship_matrix.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 36 | `test_build_matrix_from_flowchart_ranks_pairs_and_curated_rules` | Ranks `(speaker -> listener)` pairs by descending interaction frequency, applies `glossary_name_map` overrides, attaches curated multi-stage pronoun rules (e.g., `player->girl6`), tracks `scripts_with_deltas`, and generates sensible wuxia defaults for non-curated NPC pairs. |
+| 37 | `test_resolve_pair_across_stages_and_script_stage_map` | Verifies full resolution precedence: `script_id#branch_path` > `script_id` > branch-path stage keyword > `default`, plus variant character ID fallback (`girl6_2 -> girl6`) and `None` for unknown pairs. |
+| 38 | `test_relationship_matrix_json_roundtrip_and_cli_with_llm_enrich` | Tests `tool.build_relationship_matrix.main` UTF-8 JSON roundtrip (no `\u` escapes) and `--enrich-with-llm` using mocked `litellm.acompletion` to update non-curated pair rules (`player->npc_elder`). |
+
+### 2.7 `tests/test_story_flowchart.py` (4 tests)
+
+Validates Lua story script parsing, branch state isolation, sliding context lookup, cycle safety, and synthetic `Mortal_Data` extraction in `src/story_flowchart.py`, `tool/build_story_flowchart.py`, and `tool/unpack_game.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 39 | `test_parse_lua_story_script_branch_isolation_and_non_sequential_keys` | Parses `stage.show`/`stage.hide`, portraits, choices (`O_*`), `if/elseif/else` branch isolation (stage state and `prev_key` do not leak across sibling branches), `checkpointmanager.Switch`, relationship/flag deltas, `SetNextScript`, and `endgamepanel.Open`. |
+| 40 | `test_parse_lua_line_types_custom_names_and_loop_safety` | Handles inline `if ... then ... end`, `for ... end` loops without corrupting branch stacks, classifies `option`/`dialogue`/`narrative`/`thought` line types, and captures `characters.SetName` custom display names. |
+| 41 | `test_story_flowchart_index_get_line_context_and_json_roundtrip` | `get_line_context` supports keys with or without `Story/` prefix, returns accurate `prev_lines`/`next_lines` windows, terminates safely on cyclic `prev_key`/`next_key` graphs, and preserves UTF-8 + index lookup across `to_json_file`/`from_json_file`. |
+| 42 | `test_extract_story_flowchart_from_synthetic_mortal_data` | Builds synthetic Unity v22 `resources.assets`, `level0`, and `globalgamemanagers.assets`, verifies preference for localized `GetStoryText` Lua scripts over older duplicates, ignores non-Chinese CSVs, merges `fungus_character_name` aliases and checkpoint titles, and tests `build_story_flowchart` and `unpack_game` CLIs (including `--skip-json` and missing-dir error handling). |
+
+### 2.8 `tests/test_translator.py` (7 tests)
+
+Validates `TranslationEngine` multi-key rotation, keyless local calls, route fallback chains, unconfigured route skipping, global retry cycles with cooldowns, secret redaction on failure, and `prompt_data` handling in `src/translator.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 43 | `test_universal_multi_key_rotation_local_and_gemini` | Round-robin `KeyPool` rotates keys across requests identically for both `local_openai` (`LOCAL_OPENAI_API_KEYS`) and `gemini` (`GEMINI_FREE_API_KEYS`). |
+| 44 | `test_keyless_local_provider_uses_api_base_and_default_key` | Keyless `local_openai` passes `api_base`, `default_api_key="local-no-key"`, `model="openai/qwen3-14b"`, and `num_retries=0` to `litellm.acompletion`. |
+| 45 | `test_fallback_chain_recovers_on_second_route` | After exhausting `local_max_retries` on the primary route, `TranslationEngine` seamlessly falls back to the second route (`gemini.free.gemma-3-27b`) and reports `route_used`. |
+| 46 | `test_unconfigured_cloud_route_skipped_cleanly` | Cloud routes missing required API keys are skipped without calling LiteLLM; when zero routes have credentials, `litellm.acompletion` and `asyncio.sleep` are never called and `succeeded=False` is returned. |
+| 47 | `test_global_retry_cycle_recovers_after_cooldown` | When all routes fail in cycle 1, `TranslationEngine` sleeps `routes[0].quota_cooldown` seconds and succeeds on cycle 2. |
+| 48 | `test_exhausting_all_global_retries_returns_failed_result` | Exhausting all `max_global_retries + 1` cycles returns `TranslationResult(text=original, succeeded=False, route_used=None)` and strips raw API key material from `result.error`. |
+| 49 | `test_prompt_data_dict_string_default_and_num_retries_zero` | `translate_text` accepts dict `prompt_data`, raw string `prompt_data`, or `None` (falling back to `build_translation_prompt`), always passing `num_retries=0`. |
+
+### 2.9 `tests/test_unity_assets.py` (6 tests)
+
+Validates Unity 2020.3.49f1 (SerializedFile v22) binary parsing, `LeanLanguageCSV` serialization/validation, end-to-end unpack/build/install/restore, fallback JSON matching, `.bak` source precedence, and `tool/patch_game.py` CLI modes in `src/unity_assets.py` and `tool/patch_game.py`.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 50 | `test_parse_serialized_file_and_csv_roundtrip` | Parses synthetic Unity v22 `level0` headers, object table, and `ChineseSimplified` `LeanLanguageCSV` entries while returning `None` for non-CSV objects and preserving untouched binary neighbors. |
+| 51 | `test_parse_lean_language_csv_rejects_trailing_bytes` | Strictly rejects `LeanLanguageCSV` payloads with unconsumed trailing bytes (`ValueError: did not consume object`). |
+| 52 | `test_extract_build_install_and_restore_end_to_end` | Full roundtrip: extracts `ChineseSimplified` JSON (ignoring `.resS`/`.bak`), builds standalone patch + executable `.sh`/`.bat`/`README_PATCH.txt` + zip without modifying `Mortal_Data`, verifies repacked UTF-8 entries and untouched neighbor objects, installs with `.bak` creation (preserving `.bak` on re-install), and restores byte-identical originals. |
+| 53 | `test_build_patched_assets_matching_fallbacks_and_bak_source` | Prefers clean `<asset>.bak` over an already-patched asset when rebuilding, and resolves translated JSONs via both filename regex (`level0_00030_Story.json`) and fallback `(entry_count, first_entry_name)` matching. |
+| 54 | `test_patch_game_cli_build_install_restore` | Exercises `tool.patch_game.main` across `--mode build --zip`, `--mode install -pd`, and `--mode restore`, confirming patched binary contents and byte-identical restoration. |
+| 55 | `test_install_from_json_dir_and_invalid_serialized_file` | Exercises direct `--mode install -jd` (building into a temp directory before installing), restores backup, and verifies `parse_serialized_file` rejects truncated headers (`too small`) and non-v22 versions (`Unsupported SerializedFile version: 21`). |
+
+---
+
+## 3. Testing Architecture & Patterns
+
+### 3.1 Mocking `litellm.acompletion` and Environment Isolation
+
+Never make real network calls in unit tests. Follow the standard pattern from `tests/test_translator.py` and `tests/test_glossary_autocheck.py`:
+
+```python
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+mock_completion = AsyncMock(
+    return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Đường Môn"))]
+    )
+)
+monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+```
+
+When testing retry cooldowns, also patch `src.translator.asyncio.sleep` with an `AsyncMock` so tests verify cooldown durations instantaneously without wall-clock delays.
+
+When tests load `config.toml.template` or call `main_async`, isolate them from the developer's local `.env` and environment variables:
+- Pass `load_env=False` to `load_config(TEMPLATE_CONFIG, load_env=False)` where possible.
+- For `main_async` tests, patch `monkeypatch.setattr("src.config.load_dotenv", lambda *a, **kw: False)` and clear keys with `monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)` (or set explicit dummy keys via `monkeypatch.setenv`).
+
+### 3.2 Synthetic Unity v22 Binary & Lua Script Fixtures
+
+Binary asset tests (`tests/test_unity_assets.py` and `tests/test_story_flowchart.py`) construct minimal, spec-compliant Unity 2020.3.49f1 (`version=22`, `endian=0`, `has_type_tree=0`) `SerializedFile` fixtures in memory and write them to `tmp_path / "Mortal_Data"`:
+
+- **4-byte aligned strings**: `<I` byte length + UTF-8 payload + `0..3` NUL padding bytes.
+- **8-byte object alignment**: Object payloads inside the data segment are padded to 8-byte boundaries.
+- **16-byte `data_offset` alignment**: Metadata + object table are padded to 16 bytes before the data segment begins.
+- **Component builders**: `_make_lean_csv_object` (with `LEAN_CSV_SIG`), `_make_text_asset_bytes` (for Lua story scripts and `fungus_character_name`), and `_make_checkpoint_monobehaviour_bytes` (for `globalgamemanagers.assets` chapter titles).
+
+This design tests the real binary parser, repacker, and verifier without committing copyrighted game files to Git.
+
+### 3.3 Resetting `TranslationLogger` File Handlers
+
+`src.logger.logger` is a module-level singleton. Any test that invokes `main_async` (which calls `logger.enable_file_logging()`) **must** clean up the attached `logging.FileHandler` so handlers and log file handles do not leak across tests. Use the `autouse` fixture pattern from `tests/test_glossary_autocheck.py`:
+
+```python
+@pytest.fixture(autouse=True)
+def _reset_logger_file_handler():
+    """Ensure tests calling main_async do not leak FileHandlers across tests."""
+    yield
+    if logger._file_handler is not None:
+        logger.logger.removeHandler(logger._file_handler)
+        logger._file_handler.close()
+        logger._file_handler = None
+        logger._log_file = None
+```
+
+Pair this with `monkeypatch.chdir(tmp_path)` so any `logs/` directory created during CLI tests stays confined inside pytest's temporary directory and never pollutes the repository root.
+
+---
+
+## 4. Checklist for Writing New Testcases
+
+Before submitting a PR or ending an agent session (see [Agent Workflow](./agent-workflow.md)):
+
+- [ ] Place tests in the matching `tests/test_<module>.py` file (or a new `tests/test_<feature>.py` for a new module).
+- [ ] Use `tmp_path` for all file I/O; always specify `encoding="utf-8"` and `ensure_ascii=False` when reading/writing test JSON fixtures.
+- [ ] Mock `src.translator.litellm.acompletion` and `src.translator.asyncio.sleep` — zero real API calls or wall-clock sleeps.
+- [ ] Isolate `.env` and API key environment variables with `monkeypatch` (`delenv` / `setenv` / `load_dotenv`).
+- [ ] Reset `logger._file_handler` and use `monkeypatch.chdir(tmp_path)` whenever testing `main_async` or `enable_file_logging()`.
+- [ ] Cover both happy paths and failure/edge cases (e.g., `succeeded=False` cache non-pollution, anonymous character safeguards, invalid binary/config inputs, missing files).
+- [ ] Run `.venv/bin/ruff check .` and `.venv/bin/pytest -v` and confirm 0 warnings/errors and 100% passing tests.
+- [ ] Update the Testcase Catalog in this file (`docs/testing.md`) whenever tests are added, renamed, or removed.
+
+---
+
+## Related Documentation
+
+- [Documentation Index](./README.md)
+- [Game-Text Integrity & Localization Rules](./game-text-integrity.md)
+- [Modules Overview](./modules.md)
+- [Function Reference](./function-reference.md)
+- [Contributing Guide](./contributing.md)
+- [Agent Workflow & Playbook](./agent-workflow.md)

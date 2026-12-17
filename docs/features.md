@@ -1,0 +1,171 @@
+# Features & Roadmap
+
+This document catalogs every implemented capability of **`lom-vie-translate` (`v0.2.0`)** and outlines the phased improvement roadmap grounded in the repository's localization research.
+
+For architecture diagrams and internal algorithms, see [System Architecture](./architecture.md) and [Function Reference](./function-reference.md). For setup and commands, see [Configuration Guide](./configuration.md) and [CLI Usage](./cli-usage.md).
+
+---
+
+## Implemented Features (`v0.2.0`)
+
+### 1. Zero-UABEA Unity Asset Unpack & Patch
+
+Direct binary parsing and repacking for ***Legend of Mortal***'s **Unity 2020.3.49f1 (`SerializedFile` format v22)** assets inside `Mortal_Data/` (`src/unity_assets.py`), removing any need for external UABEA workflows:
+
+- **Read-Only Unpacking (`lom-unpack-game`)**:
+  - Scans `Mortal_Data/` without modifying game files and extracts all `LeanLanguageCSV` `MonoBehaviour` localization tables matching `--language` (default `ChineseSimplified`) to UTF-8 JSON files (`Resource/LeanLocalJson/`).
+  - Simultaneously extracts Lua story scripts and character metadata into `story_flowchart.json` and builds the Vietnamese wuxia pronoun ruleset in `relationship_matrix.json`.
+- **Safe Patch Building, Installation & Restore (`lom-patch-game`)**:
+  - **`build` mode**: Rebuilds modified Unity v22 assets (with exact 4-byte alignment) into a standalone patch directory (`patch_output/Mortal_Data/`) without touching `Mortal_Data/`. Automatically generates cross-platform installer/uninstaller scripts (`install_patch.sh`, `uninstall_patch.sh`, `install_patch.bat`, `uninstall_patch.bat`), `README_PATCH.txt`, and an optional distributable `lom_vietnamese_patch.zip` (`--zip`).
+  - **`install` mode**: Installs either from a pre-built `--patch-dir` or directly from `--json-dir`. Creates `<asset>.bak` backups before overwriting each asset (preserving existing `.bak` files on repeated installs so original game files are never overwritten by a prior patch).
+  - **`restore` mode**: Restores every `<asset>.bak` inside `Mortal_Data/` back to its original `<asset>` filename and removes the `.bak` file.
+
+---
+
+### 2. Multi-Provider Async LLM Engine (`litellm`)
+
+Built in `src/translator.py` and configured through a validated Pydantic v2 TOML schema (`src/config.py`):
+
+- **Local & Cloud Backends from One Config**:
+  - **Local OpenAI-compatible servers** (`local_openai`): LM Studio (`http://localhost:1234/v1`), llama.cpp (`http://localhost:8080/v1`), and vLLM (`http://localhost:8000/v1`), with keyless `default_api_key` support.
+  - **Google Gemini** (`gemini`): Separate `free` and `paid` tiers with pre-configured `gemma-4-26b`, `gemma-3-27b`, and `gemini-2.5-flash`.
+  - **OpenRouter** (`openrouter`): Separate `free` (auto-applying `:free` `model_suffix`) and `paid` tiers with pre-configured `deepseek-v3`.
+- **Universal Per-`(provider, tier)` Multi-Key Round-Robin Rotation**:
+  - Every provider tier reads comma-separated API keys from its `.env` variable (`api_key_env`) into a thread-safe `KeyPool`, rotating round-robin across attempts.
+- **Independent Per-Tier Concurrency & Rate Limiting**:
+  - Each `(provider, tier)` pair maintains its own `_TierLimiter` (`asyncio.Semaphore(max_concurrent)` + monotonic clock lock enforcing `rate_limit_delay` without negative sleeps).
+- **Ordered Fallback Chains & Global Cooldown Cycles**:
+  - Tasks define `primary` + ordered `fallbacks` and `max_global_retries`.
+  - Unconfigured routes (`requires_api_key = True` with no env keys) are skipped with a warning so fallbacks proceed cleanly.
+  - When all routes fail in a pass, the engine waits `routes[0].quota_cooldown` seconds before starting the next global retry cycle (skipping cooldown if zero routes were runnable).
+  - Internal LiteLLM retries are disabled (`num_retries=0`) so key rotation and route fallback remain strictly deterministic.
+- **Secret Hygiene**:
+  - Raw API keys are masked in logs (`logger.api_call`) and scrubbed from exception strings (`_sanitize_error`) before logging or returning error metadata.
+
+---
+
+### 3. Three CLI Modes + Dedicated Glossary Refinement
+
+`lom-translate` (`src/main.py`) and `lom-improve-glossary` (`tool/improve_glossary.py`) support four distinct localization workflows:
+
+| Workflow | Entry Point | LLM Task Used | Behavior |
+| --- | --- | --- | --- |
+| **Translate** | `lom-translate -m translate` | `translate` | Translates `ChineseSimplified` JSONs to Vietnamese; runs pre-flight glossary auto-check & sync by default. |
+| **Improve** | `lom-translate -m improve -rd <raw_dir>` | `improve` | Refines existing raw Vietnamese translations against Chinese originals; runs pre-flight glossary auto-check & sync by default. |
+| **Glossary Sync** | `lom-translate -m glossary` | `improve_glossary` (fallback: `translate`) | Standalone glossary extraction, outdated check, LLM translation of missing terms, and flowchart/matrix `vi_name` sync; exits without creating `output_dir/(json, details, pairs)` and requires no `--old-dir`. |
+| **Glossary Refinement** | `lom-improve-glossary` | `improve_glossary` | Asynchronously refines every entry of an existing glossary JSON using `build_translation_prompt`, writing `improved_glossary_prompts_<stem>.json` (`Name`, `Original`, `RawTranslated`, `Translated`). |
+
+---
+
+### 4. Pre-Flight Glossary Auto-Check & Sync
+
+Implemented in `autocheck_and_sync_glossary` (`src/glossary.py`) and enabled automatically before `translate`/`improve` runs when `[run].auto_sync_glossary = true` (skip with `--no-auto-glossary`):
+
+- **Structured 4-Category Candidate Extraction (`extract_game_glossary_candidates`)**:
+  - Scans `ChineseSimplified` JSONs in `--input-dir` (plus `flowchart.characters` when provided) across 4 domain categories:
+    1. `characters`: `Character/`, `CharacterTitle/`, `CombatCharacter/Name/`, `CombatCharacter/Title/`, `PlayerInfo/Lover/`, `PlayerInfo/Title/`, `EnemyTeam/`
+    2. `martial_arts`: `Book/Name/`, `CombatSkill/Name/`, `BattleSkill/Name/`, `BattleSkill/Brother1/`, `PlayerTalent/Name/`
+    3. `locations`: `Position/Name/`, `Position/title/`, `MapPosition/Name/`, `Facility/Name/`, `Facility/Title/`
+    4. `items_lore`: `Equip/Name/`, `Misc/Name/`, `_Misc/Name/`, `Special/Name/`, `Library/Title/`, `Flag/Name/`
+  - Attaches rich paired context to each term: character biographies (`CharacterIntro0..4`), companion names/titles, flowchart gender/aliases/traits, item/skill descriptions (`*/Desc/`), `Position/desc`, and deduplicated `Facility/Effect` lines.
+  - Automatically filters out empty text, `SPECIAL_CHARS`, `ANONYMOUS_CHARACTER_NAMES` (`？？？`, `???`, `蒙面人`, `少女`, `玄衣少年`, `斗笠人`, `商人`), `{title}`/`{{title}}` templates, and pure punctuation/numbers.
+- **3-Way Glossary Synchronization**:
+  1. **Outdated check**: Any existing `Name` whose source `Original` Chinese text changed is invalidated and queued for re-translation.
+  2. **In-sync & deterministic reuse**: Matching entries (and manual/custom entries not in the candidate scan) are preserved with **zero LLM calls**; duplicate originals and curated characters (`CURATED_CHARACTERS`, with safeguards for anonymous names and variant IDs) are reused deterministically.
+  3. **Wave-ordered LLM translation**: Missing/outdated terms are deduplicated by `Original` and translated in two waves via `build_glossary_term_prompt`:
+     - **Wave 1 (`characters`)** translates character names and titles first.
+     - **Wave 2 (`martial_arts`, `locations`, `items_lore`)** translates afterwards so compound martial arts, locations, and items automatically receive newly translated character names as sub-term glossary matches.
+- **Failure Safety & Persistence**:
+  - Failed or empty LLM responses (`succeeded=False`) are counted in `stats["failed"]` and **never** written into the glossary.
+  - Persists both UTF-8 JSON list (`ensure_ascii=False`) and deduplicated escaped `.txt` (`original=translated`), creating missing files/directories automatically.
+  - Automatically calls `sync_characters_from_glossary` and `sync_matrix_characters` to update `vi_name` in `story_flowchart.json` and `relationship_matrix.json` on disk when updated.
+
+---
+
+### 5. Story Flowchart & Relationship Matrix (*Xưng Hô*) Context
+
+Implemented across `src/story_flowchart.py`, `src/relationship_matrix.py`, `src/prompt_preparer.py`, and `src/file_processor.py`:
+
+- **Lua Story Script Extraction**: Parses *Legend of Mortal* Lua scripts in `Mortal_Data/` to recover scene IDs, titles, branch paths, ending IDs, speaker IDs, custom speaker names, line types, portrait moods, listeners on stage, and relationship deltas.
+- **Vietnamese Wuxia *Xưng Hô* Resolution**: `RelationshipMatrix.resolve_pair()` supplies `PronounRule` directives (`self_pronoun`, `target_pronoun`, `third_person`, `tone`, `stage_id`) for each active `(speaker, listener)` pair on stage, with optional LLM enrichment via `lom-build-matrix --enrich-with-llm`.
+- **Script-Ordered Execution with Sliding Dialogue Window**:
+  - Mapped `Story/` entries are grouped by `script_id` and executed in flowchart order (`_order_script_items`, with topological fallback on `prev_keys`/`next_keys`), while distinct scripts and non-story entries execute concurrently under the shared semaphore.
+  - Before translating each story line, `_inject_dialogue_window()` injects up to `dialogue_window` (default `4`, `-dw`) preceding lines as `- Speaker: Original => Translated` plus `lookahead=1` upcoming line as `- Speaker: Original`.
+  - Final output JSON preserves the exact original entry order of the source file.
+- **Context-Safe Caching (`{Name}::{Original}`)**:
+  - Story-contextual entries cache only inside per-file `contextual_pairs` keyed by `f"{Name}::{original_text}"` and never read/write the bare-text shared `translation_pairs`. Identical short Chinese lines (e.g. `"是。"` or `"住手！"`) spoken by different characters in different relationships therefore never collide.
+- **Context-Aware Improvement Prompt**:
+  - In `improve` mode, entries with active story context use `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` (instructing the LLM to prioritize the flowchart & *xưng hô* matrix and fix incorrect pronouns in the raw translation) instead of the generic `IMPROVE_RULE_PROMPT`.
+
+---
+
+### 6. 3-Tier Cache with Failure Protection & Game-Text Integrity
+
+Implemented in `process_entry` (`src/file_processor.py`) and `src/utils.py`:
+
+- **Tier 0 (Short-Circuit)**: Empty/whitespace strings and exact `SPECIAL_CHARS` (`？？？`, `{{title}}`, `???`, `[{{0}}]`, `[{0}]`, `[|]`, `[||]`, `……。`, `……！`) pass through verbatim without calling an LLM.
+- **Tier 1 (Glossary Exact Match)**: Exact match on stripped `original_text` in `original_to_translated`.
+- **Tier 2 (In-Run Deduplication)**: `contextual_pairs` (`{Name}::{Original}`) for story-contextual lines; raw unescaped `translation_pairs` for non-contextual lines (escaping to literal `\r`/`\n` occurs only when writing `translation_pairs.txt`).
+- **Tier 3 (Previous-Translation Cache)**: Optional reuse from `--old-dir` (aligned JSON folder) or `--old-file` (single JSON/TXT file).
+- **Cache Integrity Guarantee**: `process_entry` checks `result.succeeded`. Failed translations increment `run_stats["failed"]`, keep original text in output JSON, and are **never** stored in `translation_pairs`, `contextual_pairs`, or the sliding window's `translated_by_key`.
+- **Format & Encoding Preservation**: Supports both `{"entries": {"Array": [...]}}` and direct `{"entries": [...]}` schemas via `parse_json_entries()`; uses 4096-byte fast language header scanning with full-file JSON fallback; always writes UTF-8 with `ensure_ascii=False`. See [Game-Text Integrity](./game-text-integrity.md).
+
+---
+
+### 7. Structured Outputs & Lazy Logging
+
+Every `translate`/`improve` run produces:
+
+1. **Per-File Translated JSONs** (`<output_dir>/json/<filename>.json`): Preserves exact input schema (`entries.Array` or direct `entries` list).
+2. **Consolidated Details** (`<output_dir>/details/translation_details.json`): List of `{"Name", "Original", "Raw", "Translated"}` (`"Raw"` is populated in `improve` mode and `null` in `translate` mode).
+3. **Deduplicated Pairs** (`<output_dir>/pairs/translation_pairs.txt`): `original=translated` lines with `\r`/`\n` escaped to literal `\r`/`\n`.
+4. **Lazy Run Logs** (`logs/translation_<timestamp>.log`): Opened via `logger.enable_file_logging()` only after CLI argument and route validation succeed (running `--help` or importing modules never creates `logs/`).
+
+---
+
+## Phased Improvement Roadmap
+
+The roadmap tracks completed modernization work and upcoming enhancements informed by our internal translation research (see [Research Index](../research/README.md)).
+
+### Phase 0 — Core Modernization & Multi-Provider Engine *(Completed)*
+
+- Migrated packaging and environment management to `uv` + `pyproject.toml` + `.venv` (Python 3.12); removed legacy `build.py`, `GameTextTranslator.spec`, `config.cfg`, and `requirements.txt`.
+- Replaced legacy `google.generativeai` SDK with `litellm`-based `TranslationEngine` supporting local OpenAI-compatible servers (`local_openai`) and cloud APIs (`gemini`, `openrouter`), with universal per-`(provider, tier)` multi-key round-robin rotation, per-tier rate limiting, ordered fallbacks, and global retry cycles.
+- Introduced validated Pydantic v2 TOML configuration (`Provider -> Tier & Model -> Task`) with CLI route overrides (`--provider`, `--tier`, `--model`) and zero import-time side effects.
+- Resolved critical bugs: multiline cache corruption, failed-translation cache pollution, direct-list `entries` crash in `improve` mode, JSON `dict`-format glossary missing `original_to_translated`, late `"Language"` key beyond byte 4096, `tool/improve_glossary.py` prompt/delay issues, lazy file logging, API key masking, and duplicate rule numbering in `improve` prompts.
+- Established the `pytest` + `pytest-asyncio` test suite and `ruff` quality gate (see [Testing & QA](./testing.md)).
+
+### Phase 1 — Translation QA & Reliability *(Planned)*
+
+- **Automated Placeholder & Leftover-CJK Validator**: Validate translated outputs against source game markers (`[|]`, `[||]`, `{{0:N0}}`, `{title}`, `[{0}]`, etc.) and unexpected remaining CJK characters, triggering targeted auto-retry with corrective feedback on violations.
+  - *Research rationale*: Open-weight models (such as Qwen 4) can exhibit CJK script leakage (~1 in 7 outputs in independent evaluations), and automated post-generation QA + fallback retries are essential to prevent production defects — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md), [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md), and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
+- **Failed-Entries Report & Targeted Retry**: Export failed entries to `failed_entries.json` with error metadata and add a `--retry-failed` CLI workflow to reprocess only failed entries.
+- **Crash-Safe Incremental Checkpoint / Resume**: Periodically flush completed entries and files so interrupted multi-hour runs resume cleanly without re-calling the LLM.
+
+### Phase 2 — Translation Quality & Throughput *(Partially Completed)*
+
+- **Zero-UABEA Unity Asset Unpack & Repack** *(Completed)*: Direct Unity 2020.3.49f1 (v22) `LeanLanguageCSV` extraction (`lom-unpack-game`) and patch building/installation/restore (`lom-patch-game`).
+- **Sliding-Window Dialogue Context & Relationship Matrix (`Story/`)** *(Completed)*: Lua script flowchart extraction (`story_flowchart.py`), Vietnamese wuxia *xưng hô* rules (`relationship_matrix.py`), script-ordered execution with live `prev_lines` (`Original => Translated`) + `next_lines` lookahead, context-safe `{Name}::{Original}` caching, and `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`.
+  - *Research rationale*: Addresses Vietnamese register/pronoun accuracy — identified as the single hardest challenge for LLMs in Vietnamese translation — and applies document-context + segment-level refinement principles documented in [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md), [Prompt Language Guidance](../research/prompt-language-guidance.md), and [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md).
+- **Pre-Flight Glossary Auto-Check & Sync (`-m glossary` / `auto_sync_glossary`)** *(Completed)*: Structured 4-category extraction with paired context, 3-way sync, two-wave character-first translation, UTF-8 JSON/TXT persistence, and automatic character `vi_name` sync across `story_flowchart.json` and `relationship_matrix.json`.
+  - *Research rationale*: Prompt-level terminology injection raises terminology consistency to 95%+ in WMT26 evaluations — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
+- **Multi-Entry Batching** *(Planned)*: Batch short UI/item/skill strings into structured multi-item prompts (potentially paired with constrained JSON/grammar decoding on vLLM/local backends) to cut API overhead and boost throughput — see [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md).
+- **Category-Aware Task Routing** *(Planned)*: Route different entry categories (`Story/` vs `UI` / `LegendInfo`) to distinct `[tasks.*]` profiles (e.g., stronger literary model for `Story/`, faster/cheaper model for short UI labels) — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md) and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
+- **Fast Glossary Matching** *(Planned)*: Replace the linear substring scan in `find_original_matches` with an Aho-Corasick automaton or compiled regex matcher to speed up matching against large glossaries.
+
+### Phase 3 — Workflow & Developer Experience *(Planned)*
+
+- **Dry-Run Preview (`--dry-run`)**: Estimate cache hit rates, token volume, active routes, and projected cost without making LLM calls.
+- **Human Proofreading Diff Export**: Export side-by-side HTML/CSV diffs (`Original`, `Raw`, `Translated`, glossary highlights) for community editors, recognizing that human review is the dominant quality bottleneck in localization pipelines — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
+- **Optional Local Git `pre-commit` Hook**: Provide an opt-in local `pre-commit` configuration running `.venv/bin/ruff check .` and `.venv/bin/pytest`.
+
+---
+
+## See Also
+
+- [Documentation Home](./README.md)
+- [System Architecture](./architecture.md)
+- [Configuration Guide](./configuration.md)
+- [CLI Usage](./cli-usage.md)
+- [Changelog](./changelog.md)
+- [Research Index](../research/README.md)
