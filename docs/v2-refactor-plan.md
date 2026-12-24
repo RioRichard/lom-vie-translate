@@ -1,118 +1,322 @@
-# v2 Refactor Plan — Roadmap for Code Readiness (Planned)
+# v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** M0 readiness setup is complete (this setup session); M1–M3 are planned and **not** implemented. Nothing below is considered implemented until code, tests, and `docs/` updates land together. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestone 0 is complete (Stage 0a baseline `c77b437` + Stage 0b doc parity & live tracker). Stages 1–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
-This plan turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into an ordered, testable backlog on top of the current **v0.2.0** baseline (`main`, commit `e04e0f8`).
-
----
-
-## 1. Baseline & Architectural Decisions
-
-- **Current branch:** `refactor/v2-next`, created from `main` (`e04e0f8`) on 2026-12-24. Baseline verification: `ruff check .`, `ruff format --check .`, `mypy`, and `pytest -v` pass.
-- **Earlier refactor branch inspected:** `origin/refactor/v2` (`873aa15`, 2026-09-17) used a separate `lom_translate/` package with an OpenAI-compatible client, per-call round-robin routing, Aho-Corasick glossary matching, atomic writes, and dual-tier validators.
-- **Why `main` is the base:** `main` is newer and already contains `uv` + `pyproject.toml`, the `litellm` multi-provider `TranslationEngine`, Zero-UABEA Unity v22 unpack/patch, story flowchart + relationship matrix *xưng hô* context, pre-flight glossary auto-check/sync, the 6 `lom-*` console scripts, and the 55-test baseline.
-- **Decision:** Port only the **complementary capabilities** from `origin/refactor/v2` (dual-tier validation/auto-heal, Aho-Corasick glossary matching, atomic disk writes, typing/tooling) into the existing `src/` + `tool/` layout. Do **not** reintroduce `lom_translate/`, replace the `litellm` engine, or duplicate `OpenAI`-only routing that `main` already generalizes.
-- **Research preserved:** Newer research reports previously held in an untracked legacy `docs/research/` folder were moved into the proper [`research/`](../research/README.md) hub: `address-and-names-cn-en-jp-to-vn.md` and the English `update-2026-12-newest-models.md` alongside the existing Vietnamese `.vi.md` report.
+This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
 ---
 
-## 2. Milestones
+## 1. How Cross-Session Tracking Works
 
-### M0 — Refactor Readiness *(Completed in this setup)*
+Any coding agent or contributor continuing the v2 refactor must follow this protocol:
 
-- Branch cleanup (`origin/refactor/v2` local branch deleted, fresh `refactor/v2-next` from `main`).
-- New research reports registered in [`research/README.md`](../research/README.md), [`AGENTS.md`](../AGENTS.md), [`README.md`](../README.md), and [`docs/README.md`](./README.md).
-- Type-checking gate: `mypy` added to the dev dependency group with `pyproject.toml` configuration (`src` + `tool`) and the `pydantic.mypy` plugin; minimal type annotations added in `src/file_processor.py`, `src/main.py`, and `src/story_flowchart.py`.
-- Formatting baseline: repo-wide `ruff format` normalized all Python files; `docs/` and `research/` are excluded from Ruff formatting so Markdown code fences remain untouched. 10 test files / 69 tests pass.
-- Local guardrails: `.pre-commit-config.yaml` runs Ruff check/format, `mypy`, full `pytest`, relative markdown link checks, staged-file hygiene, and Conventional Commit message validation through [`tool/dev_checks.py`](../tool/dev_checks.py); `tests/test_dev_checks.py` covers the guardrails.
-- CI: `.github/workflows/ci.yml` runs format check, lint, `mypy`, and `pytest -v` via `uv sync --group dev` and `.venv/bin/...`.
-
-**Verification:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` all exit `0`.
+1. **Start of session:**
+   - Read [`AGENTS.md`](../AGENTS.md), this document's **Session Progress Board**, and the card for the next non-`Done` stage.
+   - Verify dependencies listed on the Stage Card are `Done`; if not, pick the first unblocked stage unless the user explicitly directs another task.
+   - Check `git status --short` and `git log -3 --oneline` for a clean starting tree and the latest commit/test count.
+2. **Work scope:** Keep the session scoped to one Stage Card (one cohesive concern = one atomic commit). If a stage reveals necessary scope splitting, update the card's handoff note in the same commit before stopping.
+3. **End of session (same atomic commit):**
+   - Check off completed items in the Stage Card and add a concise **Handoff Note** (edge cases, decisions, follow-ups) for the next session.
+   - Update the **Session Progress Board** row: `Status`, `Commit` (`HEAD` or actual short hash), `Tests` (collected test count), and `Next Session`.
+   - Synchronize every affected document per the Documentation Sync Matrix in [`agent-workflow.md`](./agent-workflow.md) and add an entry under `[Unreleased]` in [`changelog.md`](./changelog.md).
+   - Run all quality gates and commit atomically with a Conventional Commit (validated by the `commit-msg` pre-commit hook).
+4. **Status values:** `Planned` -> `In Progress` -> `Done`. Never leave a session half-finished on a broken test/lint/type state; if blocked, record the blocker in the Handoff Note and leave the stage `In Progress`.
 
 ---
 
-### M1 — Dual-Tier Validation & Auto-Healing *(Planned — highest priority)*
+## 2. Session Progress Board
 
-**Goal:** Validate every LLM translation against hard game-text invariants and soft quality signals, auto-heal benign spacing drift, and retry with corrective feedback within a strictly bounded budget.
+| Stage | Milestone | Scope | Status | Commit | Tests | Next Session |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Stage 0a** (`M0.1`) | M0 Readiness | Baseline branch, research preservation, mypy/format baseline, pre-commit, CI, `tool/dev_checks.py` guardrails | **Done** | `c77b437` | 69 collected (10 test modules) | Completed |
+| **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `HEAD` | 69 collected (10 test modules) | Start **Stage 1 (`M1.1`)** |
+| **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | Planned | — | — | Not started |
+| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | Planned | — | — | Blocked on Stage 1 |
+| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | Planned | — | — | Blocked on Stage 0b |
+| **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Blocked on Stage 0b |
+| **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Blocked on Stages 2 & 4 |
+| **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | Planned | — | — | Blocked on Stage 4 |
+| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Blocked on Stage 0b |
+| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Blocked on Stages 2 & 7 |
+| **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Blocked on Stages 3, 4 & 7 |
+
+> **Stage 0b handoff note:** Repository docs are synchronized to `c77b437` code; all 4 previously identified doc discrepancies are fixed; 69 tests still pass. Stage 1 starts from a clean tree with no pending doc debt.
+
+---
+
+## 3. Milestones & Stage Cards
+
+### Milestone 0 — Refactor Readiness & Documentation Parity *(Completed)*
+
+#### Stage 0a (`M0.1`) — Baseline, Tooling & Guardrails *(Done — `c77b437`)*
+
+- Started `refactor/v2-next` from `main` (`e04e0f8`), which is newer and already includes `uv` + `pyproject.toml`, the `litellm` multi-provider `TranslationEngine`, Zero-UABEA Unity v22 unpack/patch, story flowchart + relationship matrix *xưng hô* context, pre-flight glossary auto-check/sync, 6 `lom-*` console scripts, and the original 55-test baseline.
+- Decided to port only complementary capabilities from `origin/refactor/v2` (`873aa15`) into the existing `src/` + `tool/` layout; never reintroduce the old `lom_translate/` package or replace the `litellm` engine with an OpenAI-only client.
+- Preserved newer research reports in [`research/README.md`](../research/README.md): `address-and-names-cn-en-jp-to-vn.md` and the English `update-2026-12-newest-models.md` alongside the existing Vietnamese `.vi.md` report.
+- Added `mypy` (`plugins = ["pydantic.mypy"]`), `pre-commit`, `types-aiofiles`, `types-tqdm` to the `dev` group; normalized repository Python formatting once (`docs/` and `research/` excluded from Ruff formatting so Markdown code fences remain verbatim); added minimal annotations in `src/file_processor.py`, `src/main.py`, and `src/story_flowchart.py`.
+- Added `tool/dev_checks.py` (`commit-msg`, `hygiene`, `doc-links`), `tests/test_dev_checks.py` (14 collected tests), local-only `.pre-commit-config.yaml`, and `.github/workflows/ci.yml`.
+- **Verification:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (69 passed), `.venv/bin/pre-commit run --all-files` all exit `0`.
+
+#### Stage 0b (`M0.2`) — Documentation Parity & Live Stage Tracker *(Done — this commit, `HEAD`)*
+
+**Goal:** Finish v2 readiness with zero doc drift and a shared tracking surface any future session can follow.
+
+- [x] Fixed `docs/troubleshooting.md` §8 to reflect that `asyncio_default_fixture_loop_scope = "function"` is now configured in `pyproject.toml` and the warning is resolved (no stale claim about unset config).
+- [x] Fixed `docs/agent-workflow.md` §1 Rule 6 to allow explicitly marked planned milestones under `docs/` (not only implemented code), matching `AGENTS.md` and `docs/README.md`.
+- [x] Fixed `docs/agent-workflow.md` §4 split-commit gate list to include format check, lint, `mypy`, and `pytest` (all enforced gates).
+- [x] Fixed `docs/agent-workflow.md` §6 Sync Matrix duplicate research link and added a dedicated cross-session tracking section (§7).
+- [x] Replaced this document with the live Session Progress Board + Stage 0a–9 cards and added the `AGENTS.md` active-stage pointer.
+- [x] Updated `docs/README.md`, `README.md`, `docs/features.md`, and `docs/changelog.md` to reference the live tracker and record the doc parity cleanup.
+- **Acceptance:** `tool/dev_checks.py doc-links` valid across all Markdown files; all quality gates pass with 69 collected tests.
+
+**Handoff Note:** No code or test behavior changed in Stage 0b. Stage 1 (`M1.1`) is the next unblocked stage; see the Stage 1 card below.
+
+---
+
+### Milestone 1 — Dual-Tier Validation & Auto-Healing *(Highest Priority — Planned)*
+
+#### Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine *(Planned)*
+
+**Goal:** Build a standalone `src/validation.py` module that validates every candidate translation against hard game-text invariants and soft quality signals, auto-heals benign spacing drift, and produces concise Vietnamese corrective feedback. Do not wire it into the engine in this stage.
 
 **Reference implementation to adapt:** `origin/refactor/v2:lom_translate/validation.py` (`873aa15`) — port semantics into `src/validation.py`, not the old package layout.
 
 **Target files:**
-- `src/validation.py` (new): validators, token extraction, auto-healing, `validate_translation` / soft validation entry points.
-- `src/translator.py`: integrate correction feedback into the iterative re-prompt loop; track hard/soft retry budgets.
-- `src/config.py` + `config.toml.template`: configurable validation switches and soft retry limit (default `2`), documented in [`configuration.md`](./configuration.md).
-- `src/file_processor.py` / `src/logger.py`: preserve original text on exhausted hard failures, log soft warnings.
-- `tests/test_validation.py` (new), `tests/test_translator.py`, `tests/test_config.py`, [`docs/testing.md`](./testing.md).
+- `src/validation.py` (new)
+- `tests/test_validation.py` (new)
+- Documentation after code lands: `docs/testing.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker, and `AGENTS.md` baseline if test counts change.
 
-**Required behavior:**
+**Implementation checklist:**
+- [ ] Define validation data models (`ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` with `diagnostic_feedback`) and typed validator interfaces.
+- [ ] Implement `auto_heal_tokens(text)`: normalize benign LLM spacing around markers/tokens/tags (`[ || ]` -> `[||]`, `[ | ]` -> `[|]`, `[ {0} ]` -> `[{0}]`, `[ 0 ]` -> `[0]`, `{ 0 : N0 }` -> `{0:N0}`, `{{ 0 : N0 }}` -> `{{0:N0}}`, `{ title }` -> `{title}`, `{{ title }}` -> `{{title}}`, `</ color>` -> `</color>`, `< color = value >` -> `<color=value>`, `< color >` -> `<color>`) without altering normal Vietnamese text or dropping tokens.
+- [ ] Implement hard validators:
+  - `OutputExistenceValidator`: reject empty, whitespace-only, `null`, or placeholder outputs.
+  - `TokenIntegrityValidator`: preserve all source tokens and [Legend of Mortal](./game-text-integrity.md) markers (`[|]`, `[||]`, `{{0:N0}}`, `{0:N0}`, `{title}`, `{{title}}`, `[{0}]`, `[{{0}}]`, and any source tokens) exactly; report missing/extra tokens.
+  - `RichTextTagIntegrityValidator`: preserve balanced/well-formed Unity rich-text tags (`<color=...>`, `</color>`, `<b>`, `</b>`, `<i>`, `</i>`, `<size=...>`, `</size>`, `<material=...>`, `</material>`, including void tags `sprite`/`quad`).
+  - **Marker-space note:** `src/utils.py:preprocess_text()` encodes `\r` -> `[|]` and `\n` -> `[||]`, and `postprocess_text(for_json=True)` restores them. Stage 1 must treat `[|]`/`[||]` as first-class tokens so validation runs consistently before post-processing and does not false-fail newline markers.
+- [ ] Implement soft validators:
+  - `LingeringCJKValidator`: detect untranslated Chinese/CJK characters left in Vietnamese output (CJK Unified Ideographs, Extension A, Compatibility Ideographs).
+  - `VerbatimIdentityValidator`: detect output identical to non-trivial source text.
+  - `GlossaryComplianceValidator`: check injected source -> target glossary pairs appear in the translation (use matched terms for the entry; avoid false warnings on valid variants).
+  - `LengthRatioValidator`: detect extreme source/target length ratio anomalies.
+- [ ] Implement `validate_translation(...)` and `soft_validate_translation(...)` entry points returning structured results and concise Vietnamese corrective feedback (validator name, failed rule, violated tokens/terms; never include secrets).
+- [ ] Ensure importing `src.validation` has zero side effects (no file/env reads, no log creation).
 
-1. **Auto-heal before validation:** normalize benign spacing introduced by LLMs around markers/tokens/tags, e.g. `[ || ]` → `[||]`, `[ | ]` → `[|]`, `{ 0 : N0 }` → `{0:N0}`, `</ color>` → `</color>`, `{[ title ]}`-style spacing where applicable, without altering valid text.
-2. **Hard validators** (corrective re-prompt; if retries are exhausted, return original text with `TranslationResult.succeeded=False` so failed output is never cached):
-   - `OutputExistenceValidator`: reject empty, whitespace-only, or null outputs.
-   - `TokenIntegrityValidator`: preserve injected markers and interpolation tokens (`[|]`, `[||]`, `{{0:N0}}`, `{0:N0}`, `{title}`, `{{title}}`, `[{0}]`, `[{{0}}]`, and any source tokens).
-   - `RichTextTagIntegrityValidator`: preserve balanced/well-formed Unity rich-text tags (`<color=...>`, `</color>`, `<b>`, `</b>`, `<i>`, `</i>`, `<size=...>`, `</size>`, `<material=...>`, `</material>`).
-3. **Soft validators** (corrective re-prompt up to configurable max retries, default `2`; after exhaustion accept the translation and log warnings):
-   - `LingeringCJKValidator`: detect untranslated Chinese/CJK characters left in Vietnamese output.
-   - `VerbatimIdentityValidator`: detect output identical to non-trivial source text.
-   - `GlossaryComplianceValidator`: check injected source→target glossary pairs appear in the translation (use matched terms for the entry; avoid false warnings on term variants).
-   - `LengthRatioValidator`: detect extreme source/target length ratio anomalies.
-4. **Corrective feedback re-prompting:** failed hard/soft validators produce concise diagnostics (validator name, failed rule, violated tokens/terms) appended to the next attempt's prompt; feedback must not leak secrets or break prompt structure.
-5. **Bounded retry budgets / loop prevention:** every validation retry decrements a remaining budget; soft attempts are capped by `soft_validation_max_retries` (default `2`); hard attempts are capped by the existing model/route retry budget; total attempts per entry are finite.
+**Acceptance tests & checks:**
+- [ ] Unit tests cover auto-heal cases, every hard/soft validator with valid and failing cases, placeholder rejection, CJK detection, balanced vs unbalanced rich-text tags, glossary term variants, length-ratio boundaries, empty/None inputs, and diagnostic feedback content.
+- [ ] Confirm auto-healing does not alter normal Vietnamese text or strip valid tokens.
+- [ ] Add `tests/test_validation.py` entries to the Testcase Catalog in [`docs/testing.md`](./testing.md) and update test totals.
+- [ ] All quality gates pass (`ruff format --check .`, `ruff check .`, `mypy`, `pytest -v`, `pre-commit run --all-files`).
 
-**Acceptance criteria & tests:**
-- [ ] Unit tests cover every Hard and Soft validator with valid and failing cases, plus `auto_heal_tokens` cases.
-- [ ] Integration tests simulate mocked LLM outputs: hard failure → corrective re-prompt → success; exhausted hard failure → safe fallback original with `succeeded=False` (never cached); soft failure → re-prompted up to 2 attempts → accepted with warnings.
-- [ ] A regression test proves no infinite retry loop when the model keeps returning invalid output.
-- [ ] `docs/features.md`, `docs/architecture.md`, `docs/configuration.md`, `docs/testing.md`, and `docs/changelog.md` updated when code lands.
+**Handoff notes for Stage 2:** `tests/test_validation.py` may be updated in Stage 2 only if shared test fixtures are needed. Stage 2 will wire these validators into `src/config.py`, `src/translator.py`, and `src/file_processor.py`.
 
 ---
 
-### M2 — Fast Glossary Matching & Atomic Persistence *(Planned)*
+#### Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration *(Planned)*
 
-**Goal:** Remove linear glossary substring scanning and prevent partially-written/corrupted output files.
+**Goal:** Wire Stage 1 validation into the translation pipeline with configurable switches, auto-healing, bounded corrective re-prompts, safe hard-exhaustion fallback, and soft-exhaustion warnings.
+
+**Depends on:** Stage 1 (`M1.1`)
+**Reference implementation to adapt:** `origin/refactor/v2:lom_translate/translator.py` and `prompt.py` (`873aa15`) — adapt retry/correction semantics to the existing `TranslationEngine`.
 
 **Target files:**
-- `pyproject.toml` + `uv.lock`: add `pyahocorasick>=2.0` (or implement a vetted fallback if dependency policy changes).
-- `src/glossary.py`: build/cache Aho-Corasick automaton for `find_original_matches`; preserve longest-match-first ordering and duplicate-term behavior identical to the current linear implementation.
-- `src/utils.py`: add shared atomic text/JSON write helpers (UTF-8, `ensure_ascii=False`, temp file in target directory + `os.replace`, cleanup on error).
-- `src/file_processor.py`, `src/main.py`, `src/glossary.py`, flowchart/matrix tools: use atomic writes for output JSON, `translation_details.json`, `translation_pairs.txt`, glossary `.json`/`.txt`, and state files.
-- Tests: `tests/test_glossary_and_utils.py`, `tests/test_file_processor.py`, `tests/test_unity_assets.py`.
+- `src/config.py` + `config.toml.template`
+- `src/translator.py`
+- `src/file_processor.py`
+- `src/logger.py` (only if structured validation warning logging requires it)
+- `tests/test_config.py`, `tests/test_translator.py`, `tests/test_file_processor.py` (plus validation integration tests)
+- Documentation: `docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/testing.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker.
 
-**Acceptance criteria & tests:**
-- [ ] `find_original_matches` output is parity-tested against the previous linear algorithm on overlapping terms, empty inputs, and large glossaries; automaton cache invalidates when glossary contents change.
-- [ ] Atomic write helper preserves UTF-8 and `ensure_ascii=False`; simulated write failure leaves any previous target file intact and removes temp files.
-- [ ] Importing `src/glossary.py` or `src/utils.py` remains side-effect free.
-- [ ] All existing glossary auto-check and flowchart/matrix tests remain green.
+**Implementation checklist:**
+- [ ] Add `ValidationConfig` under `[validation]` in `config.py` and `config.toml.template` with at least `enabled = true`, `auto_heal = true`, `soft_max_retries = 2`, and per-validator toggles/thresholds (e.g., lingering CJK, verbatim identity, glossary compliance, length ratio) with Pydantic validation constraints and zero import-time side effects.
+- [ ] Integrate validation into `TranslationEngine.translate_text()` (or a clearly documented helper called by it):
+  - Apply `auto_heal_tokens()` to candidate responses before validation, then post-process for output.
+  - Hard validator failure -> retry with concise corrective feedback appended to the next attempt prompt within bounded attempts; if exhausted, return original text with `TranslationResult.succeeded=False` so failed output is never cached.
+  - Soft validator failure -> corrective re-prompt up to `soft_max_retries` (default `2`); after exhaustion accept the candidate translation and log structured warnings.
+  - Guarantee finite total attempts (hard/soft budgets compose without an infinite loop when the model keeps returning invalid output).
+- [ ] Pass entry context needed by validators from `process_entry()` (`original_text`, preprocessed text/marker form, and `glossary_matches` from `prompt_data`) and propagate validation warnings/outcomes into stats/logging without putting failed translations into `translation_pairs`, `contextual_pairs`, or logs containing secrets.
+- [ ] Update existing translator/routing tests so validation defaults do not break pure routing/key-rotation tests (either mock compliant outputs or explicitly configure validation in those tests), and add integration tests for hard/soft paths.
 
----
+**Acceptance tests & checks:**
+- [ ] Unit/integration tests cover: hard failure -> corrective re-prompt -> success; exhausted hard failure -> original returned with `succeeded=False` and never cached; soft failure -> re-prompted up to `soft_max_retries` then accepted with warnings; convergence/no infinite retry loop when mocked LLM repeatedly returns invalid output.
+- [ ] Auto-heal integration test verifies `[|]`/`[||]` markers and spacing artifacts survive validation and post-processing correctly.
+- [ ] Existing routing, key-rotation, fallback, cooldown, and caching tests remain green.
+- [ ] Docs updated (`configuration.md` schema, `features.md` marks M1 complete, `architecture.md`, `testing.md` catalog/totals, `function-reference.md`, `changelog.md`).
 
-### M3 — Reliability, Throughput & Workflow Features *(Planned)*
-
-These extend the existing phased roadmap in [`features.md`](./features.md) (Phases 1–3) once M1/M2 are stable:
-
-- **Failed-entries report & targeted retry:** export `failed_entries.json` with entry name, error metadata, route attempts, and validation failure details; add `--retry-failed` workflow to reprocess only failed entries.
-- **Crash-safe checkpoint/resume:** flush completed entries/files to an incremental checkpoint and resume interrupted runs without duplicate LLM calls.
-- **Category-aware task routing:** route `Story/` entries and short `UI` / item / skill strings to distinct `[tasks.*]` profiles (stronger literary model for story, cheaper/faster model for short labels).
-- **Multi-entry batching:** batch short UI/item/skill strings into structured prompts with constrained JSON output support where local backends allow it.
-- **`--dry-run` preview:** estimate cache hits, token volume, active routes, and projected cost without calling the LLM.
-- **Proofreading diff export:** side-by-side HTML/CSV export (`Original`, `Raw`, `Translated`, glossary highlights) for human reviewers.
-
----
-
-## 3. Milestone Summary
-
-| Milestone | Scope | Source / Rationale | Main files | Status |
-| --- | --- | --- | --- | --- |
-| **M0** | Refactor readiness: branch, research, mypy, pre-commit, CI, dev checks | Setup | `.pre-commit-config.yaml`, `.github/workflows/ci.yml`, `tool/dev_checks.py` | **Done** |
-| **M1** | Dual-tier validators, auto-heal, bounded corrective re-prompting | `origin/refactor/v2` (`873aa15`), `research/translation-techniques-openweight.md`, `research/update-2026-12-newest-models.vi.md` | `src/validation.py`, `src/translator.py`, `src/config.py`, `tests/test_validation.py` | Planned |
-| **M2** | Aho-Corasick glossary matching + atomic disk writes | `origin/refactor/v2` (`873aa15`), `research/translation-techniques-openweight.md` | `src/glossary.py`, `src/utils.py`, outputs in `src/`/`tool/` | Planned |
-| **M3** | Failed-entries retry, checkpoint/resume, routing, batching, dry-run, diff export | `docs/features.md` Phases 1–3, `research/` | `src/main.py`, `src/file_processor.py`, `src/config.py`, `tool/` | Planned |
+**Handoff notes for next session:** _To be filled on completion._ Note any `ValidationConfig` defaults and stats keys added.
 
 ---
 
-## 4. Per-Milestone Quality Gates
+### Milestone 2 — Performance & Crash-Safe Persistence *(Planned)*
 
-Run from the repository root before every commit (all must exit `0`):
+#### Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick) *(Planned)*
+
+**Goal:** Replace linear glossary substring scanning in `find_original_matches()` with a cached Aho-Corasick automaton while preserving exact output semantics.
+
+**Depends on:** Stage 0b (independent of M1; can run in parallel if needed)
+**Reference implementation to adapt:** `origin/refactor/v2:lom_translate/glossary.py` (`873aa15`) — adapt automaton + cache invalidation to the existing sync/async glossary loaders.
+
+**Target files:**
+- `pyproject.toml` + `uv.lock` (add `pyahocorasick>=2.0`; use a vetted fallback only if dependency policy blocks it)
+- `src/glossary.py`
+- `tests/test_glossary_and_utils.py`
+- Documentation: `docs/modules.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker.
+
+**Implementation checklist:**
+- [ ] Add `pyahocorasick>=2.0` dependency and update lockfile via `uv sync --group dev`.
+- [ ] Build/cache an Aho-Corasick automaton for glossary original -> translated lookup, including automatic invalidation when glossary contents change and no import-time construction.
+- [ ] Preserve longest-match-first ordering, duplicate-term behavior, and exact parity with the current linear implementation for overlapping terms, empty inputs, and large glossaries.
+
+**Acceptance tests & checks:**
+- [ ] Parity tests compare old linear behavior vs Aho-Corasick on overlapping/substring terms, duplicate translations, empty glossary/empty text, and a large synthetic glossary.
+- [ ] Cache invalidation test mutates glossary entries and verifies updated matches are returned.
+- [ ] Importing `src.glossary` remains side-effect free.
+- [ ] Existing glossary auto-check, prompt-preparer, and translation tests remain green.
+- [ ] Docs updated (`modules.md`, `function-reference.md`, `changelog.md`, tracker).
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+#### Stage 4 (`M2.2`) — Shared Atomic UTF-8 / JSON Persistence *(Planned)*
+
+**Goal:** Prevent partially-written or corrupted output files by adding shared atomic write helpers and adopting them across all generated outputs, glossaries, flowcharts, and matrices.
+
+**Depends on:** Stage 0b
+**Reference implementation to adapt:** `origin/refactor/v2` atomic write helpers (port into `src/utils.py`).
+
+**Target files:**
+- `src/utils.py` (new atomic helpers)
+- `src/file_processor.py`, `src/main.py`, `src/glossary.py`, `src/story_flowchart.py`, `src/relationship_matrix.py` (all artifact/state writes)
+- `tests/test_glossary_and_utils.py`, `tests/test_file_processor.py`, `tests/test_unity_assets.py` (and targeted tests for failure cleanup)
+- Documentation: `docs/modules.md`, `docs/function-reference.md`, `docs/architecture.md`, `docs/game-text-integrity.md` (if line-break/UTF-8 write contract clarified), `docs/testing.md`, `docs/changelog.md`, tracker.
+
+**Implementation checklist:**
+- [ ] Add shared atomic text and JSON write helpers in `src/utils.py` using UTF-8, `ensure_ascii=False`, a temporary file in the target directory, `os.replace`, and cleanup on error (support async callers cleanly where needed).
+- [ ] Adopt atomic writes for per-file translated JSONs, `translation_details.json`, `translation_pairs.txt`, glossary `.json`/`.txt`, `story_flowchart.json`, `relationship_matrix.json`, and related state/output files.
+- [ ] Preserve existing formatting contracts (JSON indentation/UTF-8, line-break escaping in `.txt` pairs, permissions where relevant).
+
+**Acceptance tests & checks:**
+- [ ] Atomic helper tests verify UTF-8 + `ensure_ascii=False`, previous target file remains intact when a simulated write/serialization failure occurs, and no temp files are left behind.
+- [ ] Output writer tests confirm atomic adoption across JSON/TXT details/pairs/glossary/flowchart/matrix paths.
+- [ ] Existing Unity asset, flowchart, matrix, and glossary tests remain green.
+- [ ] Docs updated.
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+### Milestone 3 — Reliability, Throughput & Workflow UX *(Planned)*
+
+#### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Planned)*
+
+**Goal:** Make failed translations inspectable and recoverable without re-running an entire job.
+
+**Depends on:** Stages 2 & 4
+**Target files:** `src/file_processor.py`, `src/main.py`, `tests/`; docs (`docs/cli-usage.md`, `docs/configuration.md` if new defaults, `docs/features.md`, `docs/testing.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/changelog.md`, tracker).
+
+**Implementation checklist:**
+- [ ] Export failed entries to `<output_dir>/failed_entries.json` (atomic write) with source file, entry `Name`, original text, route/attempt context, and last error or validation failure details; omitted or empty when zero failures if appropriate.
+- [ ] Add `--retry-failed <path>` CLI flag to `lom-translate` to load failed entries, reprocess only those entries, and atomically update per-file JSONs, `translation_details.json`, and `translation_pairs.txt` without overwriting successful translations.
+- [ ] Clear/update the failed report as entries recover; failed retries remain uncached and recorded.
+
+**Acceptance tests & checks:**
+- [ ] Tests simulate partial failures followed by retry success: failed entries report schema, only failed entries reprocessed, successful entries untouched, outputs/details/pairs updated atomically.
+- [ ] Exhausted retries keep failures uncached and preserve original text.
+- [ ] CLI flag help/validation tests and docs updated.
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+#### Stage 6 (`M3.2`) — Crash-Safe Incremental Checkpoint & Resume *(Planned)*
+
+**Goal:** Let interrupted multi-hour runs resume without duplicate LLM calls.
+
+**Depends on:** Stage 4
+**Target files:** `src/file_processor.py`, `src/main.py`, `src/config.py`, `tests/`; docs (`docs/configuration.md`, `docs/cli-usage.md`, `docs/architecture.md`, `docs/features.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
+
+**Implementation checklist:**
+- [ ] Add an atomic checkpoint state file (path/configurable under output/state dir) recording completed entries/files and safe cache entries with file/entry keys that preserve `{Name}::{Original}` story isolation.
+- [ ] Flush checkpoints periodically and/or per completed file; resume via `--resume` (and config/documentation) skips already-completed entries/files without LLM calls.
+- [ ] Handle missing/corrupt checkpoint gracefully with warning; remove/archive checkpoint on clean completion.
+
+**Acceptance tests & checks:**
+- [ ] Simulated interruption mid-run + resume test proves completed entries make no duplicate LLM calls and final outputs match an uninterrupted run.
+- [ ] Failed entries are never marked completed in checkpoint state.
+- [ ] Corrupt/missing checkpoint recovery test passes.
+- [ ] Docs updated.
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+#### Stage 7 (`M3.3`) — Category-Aware Task Routing *(Planned)*
+
+**Goal:** Allow distinct task profiles for story dialogue versus UI/LegendInfo/short labels, falling back seamlessly to existing `translate`/`improve` tasks when unconfigured.
+
+**Depends on:** Stage 0b
+**Target files:** `src/config.py`, `config.toml.template`, `src/file_processor.py`, `src/main.py`, `tests/`; docs (`docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
+
+**Implementation checklist:**
+- [ ] Classify entries into routing categories (e.g., `Story/` / flowchart-mapped dialogue vs UI/LegendInfo/short non-story strings).
+- [ ] Support optional task profiles (e.g., `[tasks.translate_story]`, `[tasks.translate_ui]`, and improve equivalents) while defaulting missing task names to `[tasks.translate]` / `[tasks.improve]` so existing configs work unchanged.
+- [ ] Preserve cache safety, script-ordered story execution, and route override precedence (`--provider`/`--tier`/`--model`).
+
+**Acceptance tests & checks:**
+- [ ] Config validation/resolution tests for optional category tasks and fallback to default tasks.
+- [ ] File processor tests prove story vs UI entries select distinct tasks when configured and default tasks when not.
+- [ ] CLI override compatibility tests pass; docs updated.
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+#### Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings *(Planned)*
+
+**Goal:** Reduce API overhead and improve throughput for short UI/item/skill labels by batching them into structured multi-item prompts with automatic single-entry fallback.
+
+**Depends on:** Stages 2 & 7
+**Target files:** `src/file_processor.py`, `src/translator.py`, `src/config.py`, `config.toml.template`, `tests/`; docs (`docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
+
+**Implementation checklist:**
+- [ ] Add configurable batching (enable/size/category eligibility) for short non-story entries; build structured JSON-output prompts that preserve entry keys/order.
+- [ ] Validate every batched item using Stage 1/2 validators; if the batch response is malformed, partial, or hard-invalid, fall back to individual single-entry calls without losing order or poisoning caches.
+- [ ] Keep story entries out of batching (preserve dialogue window/context and `{Name}::{Original}` caching).
+
+**Acceptance tests & checks:**
+- [ ] Mocked batch response test proves fewer LLM calls, correct order restored, and per-item validation passes.
+- [ ] Malformed/partial batch response triggers single-entry fallback with identical final output.
+- [ ] Existing story/cache/validation tests remain green; docs updated.
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+#### Stage 9 (`M3.5`) — `--dry-run` Preview & Proofreading Diff Export *(Planned)*
+
+**Goal:** Give users cost/throughput visibility before running and human-reviewable side-by-side diffs after running.
+
+**Depends on:** Stages 3, 4 & 7
+**Target files:** `src/main.py`, new `tool/export_diff.py` (if implemented as a standalone utility, register/document it), tests; docs (`docs/cli-usage.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/features.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
+
+**Implementation checklist:**
+- [ ] Add `--dry-run` to `lom-translate`: perform zero LLM calls, report cache hit estimate (glossary/pairs/old cache), entries to translate by category, approximate token/character volume, and active route chain; avoid writing translation outputs.
+- [ ] Add proofreading diff export (side-by-side HTML and/or CSV: `Name`, `Original`, `Raw`, `Translated`, glossary highlights, validation warnings) as a reusable function/CLI (`tool/export_diff.py`).
+- [ ] Document flags/usage and keep exports UTF-8 (`ensure_ascii=False` for JSON/data artifacts).
+
+**Acceptance tests & checks:**
+- [ ] Dry-run tests assert zero calls to `litellm.acompletion`, accurate cache/task-count reporting on synthetic inputs, and no output artifact creation.
+- [ ] Export tests verify UTF-8 HTML/CSV content, side-by-side columns, glossary highlights, and validation warnings.
+- [ ] Docs updated (including any new tool script registration per `docs/agent-workflow.md` Sync Matrix).
+
+**Handoff notes for next session:** _To be filled on completion._
+
+---
+
+## 4. Per-Stage Quality Gates & Definition of Done
+
+Run from the repository root before every commit; all must exit `0`:
 
 ```bash
 .venv/bin/ruff format <changed_py_files>
@@ -121,11 +325,22 @@ Run from the repository root before every commit (all must exit `0`):
 .venv/bin/mypy
 .venv/bin/pytest -v
 .venv/bin/pre-commit run --all-files
+.venv/bin/python tool/dev_checks.py doc-links
 ```
 
-Definition of done for any feature in this plan:
-1. Code follows `src/` modern Python 3.12 typing, explicit `encoding="utf-8"`, `ensure_ascii=False`, zero import side effects, and failure-safe caching.
+Definition of Done for any stage:
+1. Code follows `src/` Python 3.12 typing, explicit `encoding="utf-8"`, `ensure_ascii=False`, zero import side effects, and failure-safe caching (failed translations never cached).
 2. Tests mock `src.translator.litellm.acompletion` and `src.translator.asyncio.sleep`; no live API keys or game files required.
 3. `docs/testing.md` Testcase Catalog and test totals are synchronized.
-4. [`docs/changelog.md`](./changelog.md) records the change and all affected docs are updated in the same session.
+4. Every affected doc is updated in the same session, including [`docs/changelog.md`](./changelog.md), and this Stage Tracker's Progress Board + Stage Card Handoff Note.
 5. Commit is atomic and follows Conventional Commits (validated by the `commit-msg` pre-commit hook).
+
+---
+
+## 5. Milestone-to-Roadmap Mapping
+
+| Milestone / Stage | Roadmap Phase in [`features.md`](./features.md) | Relevant Research |
+| --- | --- | --- |
+| M1 (Stages 1–2): dual-tier validation, auto-heal, bounded re-prompt | Phase 1 — Translation QA & Reliability | [`research/translation-techniques-openweight.md`](../research/translation-techniques-openweight.md), [`research/update-2026-12-newest-models.vi.md`](../research/update-2026-12-newest-models.vi.md), [`research/llm-translation-tools-report.md`](../research/llm-translation-tools-report.md) |
+| M2 (Stages 3–4): Aho-Corasick matching, atomic persistence | Phase 2 — Translation Quality & Throughput / reliability | [`research/translation-techniques-openweight.md`](../research/translation-techniques-openweight.md) |
+| M3 (Stages 5–9): retry-failed, checkpoint/resume, category routing, batching, dry-run & diff export | Phase 1 reliability + Phase 2 throughput + Phase 3 workflow UX | [`research/llm-translation-tools-report.md`](../research/llm-translation-tools-report.md), [`research/translation-techniques-openweight.md`](../research/translation-techniques-openweight.md), [`research/prompt-language-guidance.md`](../research/prompt-language-guidance.md), [`research/address-and-names-cn-en-jp-to-vn.md`](../research/address-and-names-cn-en-jp-to-vn.md) |

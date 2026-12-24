@@ -131,21 +131,22 @@ Practical **Issue / Cause / Fix** recipes for common configuration, LLM routing,
 
 ---
 
-## 8. `pytest-asyncio` `asyncio_default_fixture_loop_scope` Deprecation Warning
+## 8. `pytest-asyncio` `asyncio_default_fixture_loop_scope` Deprecation Warning (Resolved)
 
-- **Symptom**: Running `.venv/bin/pytest` emits:
+- **Symptom**: An older test run emits:
   ```text
   PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
   The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope.
   ```
-- **Cause**: `pyproject.toml` sets `asyncio_mode = "auto"` under `[tool.pytest.ini_options]` without explicitly setting `asyncio_default_fixture_loop_scope`, which `pytest-asyncio >= 0.24` warns about as a forward-compatibility notice.
-- **Fix**:
-  - The warning is **benign and non-fatal** — all tests run and pass normally with `.venv/bin/pytest -v`.
-  - If you want cleaner terminal output locally without editing `pyproject.toml`, pass an override flag on the command line:
-    ```bash
-    .venv/bin/pytest -v -o asyncio_default_fixture_loop_scope=function
-    ```
-  - For full test suite guidance, see [Testing & QA](./testing.md).
+- **Cause**: `pytest-asyncio >= 0.24` warns when `asyncio_mode = "auto"` is set under `[tool.pytest.ini_options]` without explicitly setting `asyncio_default_fixture_loop_scope`.
+- **Fix / current status**: `pyproject.toml` now configures:
+  ```toml
+  [tool.pytest.ini_options]
+  testpaths = ["tests"]
+  asyncio_mode = "auto"
+  asyncio_default_fixture_loop_scope = "function"
+  ```
+  With this repository config, `.venv/bin/pytest -v` emits no deprecation warning. If you run against an alternate config file that omits it, pass `.venv/bin/pytest -v -o asyncio_default_fixture_loop_scope=function`. For full test suite guidance, see [Testing & QA](./testing.md).
 
 ---
 

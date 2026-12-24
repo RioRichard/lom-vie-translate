@@ -92,7 +92,7 @@ Browse the master index at [`docs/README.md`](./docs/README.md), or jump straigh
 | --- | --- | --- |
 | **Overview** | [`docs/README.md`](./docs/README.md) | Master documentation hub and suggested reading paths. |
 | **Users** | [`docs/features.md`](./docs/features.md) | Implemented v0.2.0 capabilities and Phased Improvement Roadmap (Phases 0–3). |
-| **Users** | [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) | Concrete v2 refactor backlog (M0 ready, M1 validation/auto-heal, M2 Aho-Corasick/atomic writes, M3 reliability/throughput) with acceptance criteria. |
+| **Users** | [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) | Live v2 refactor **Session Progress Board**, Stage 0a–9 cards, cross-session protocol, and acceptance criteria (M0 complete, M1–M3 planned). |
 | **Users** | [`docs/configuration.md`](./docs/configuration.md) | Complete `.env` and `config.toml` schema, provider presets, and CLI route overrides. |
 | **Users** | [`docs/cli-usage.md`](./docs/cli-usage.md) | All `lom-translate` modes/flags, 6 installed console scripts, 10 user `tool/` utilities, and developer guardrails. |
 | **Users** | [`docs/troubleshooting.md`](./docs/troubleshooting.md) | Common issues, rate limits, local server tips, `.bak` restore, and format caveats. |

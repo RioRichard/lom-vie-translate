@@ -26,7 +26,7 @@ Every agent run MUST obey these guardrails without exception:
 5. **Never Cache Failed Translations:**
    - When `TranslationEngine.translate_text()` returns `TranslationResult(..., succeeded=False)`, increment `run_stats["failed"]`, keep original text in output JSON, and NEVER insert the failed result into `translation_pairs`, `contextual_pairs`, or glossary files.
 6. **Strict `docs/` vs. `research/` Boundary:**
-   - `docs/` documents **only currently implemented code, CLI flags, schemas, tests, and active rules**.
+   - `docs/` documents **currently implemented code, CLI flags, schemas, tests, and active rules**, plus explicitly marked planned milestones (for example [`v2-refactor-plan.md`](./v2-refactor-plan.md)). Planned items must stay clearly marked as planned until code, tests, and docs land together.
    - `research/` holds **external studies, model benchmarks, and candidate techniques** for future phases.
    - NEVER claim a technique from `research/` is implemented in `src/` or `tool/` until code and tests actually exist.
 
@@ -39,6 +39,7 @@ Follow these 7 steps in order on every implementation session:
 ### Step 1: Read `AGENTS.md` and Mapped Docs / Research
 - Start at [`AGENTS.md`](../AGENTS.md) and consult the Task-to-Doc Routing Table.
 - Read only the relevant `docs/*.md` files for your task (and `research/*.md` if designing a new roadmap capability).
+- If working on the v2 refactor, open the **Session Progress Board** in [`v2-refactor-plan.md`](./v2-refactor-plan.md), confirm dependencies are `Done`, and start the first non-`Done` stage unless the user directs otherwise.
 - Verify whether the feature is already implemented (`docs/`) or still a planned/research concept (`docs/features.md` / `research/`).
 
 ### Step 2: Inspect Target Code and Existing Tests
@@ -62,6 +63,7 @@ Follow these 7 steps in order on every implementation session:
 
 ### Step 6: Sync Affected Documentation & Changelog
 - Consult the [Documentation Sync Matrix](#6-documentation-sync-matrix) and update every affected file in `docs/`, `README.md`, `AGENTS.md`, and `docs/changelog.md` **in the same session**.
+- For v2 stages, also update the Stage Card checklist/handoff note and the **Session Progress Board** row in [`v2-refactor-plan.md`](./v2-refactor-plan.md) in the same commit.
 - If you added, renamed, or removed tests, update the Testcase Catalog in [`docs/testing.md`](./testing.md).
 - Re-run relative markdown link verification after editing docs.
 
@@ -154,7 +156,7 @@ The local hooks in `.pre-commit-config.yaml` run `ruff check --fix`, `ruff forma
 ## 4. Commit-Per-Session Policy
 
 - **One Atomic Commit per Session:** Aim for **one cohesive, self-contained commit** per completed work session covering the code change, its tests, and its synchronized documentation.
-- **Logical Splitting Allowed for Independent Scopes:** When a session legitimately spans independent concerns (for example, a pure `docs:` reconstruction or a standalone `style:` formatting pass alongside a `feat:` change), split them into cleanly separated, independently valid commits where **every commit passes `.venv/bin/ruff check .` and `.venv/bin/pytest -v`**.
+- **Logical Splitting Allowed for Independent Scopes:** When a session legitimately spans independent concerns (for example, a pure `docs:` reconstruction or a standalone `style:` formatting pass alongside a `feat:` change), split them into cleanly separated, independently valid commits where **every commit passes `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, and `.venv/bin/pytest -v`**.
 - **Never Commit Broken State:** Never commit half-finished code, failing tests, or lint/type errors.
 - **Enforced local commit-msg hook:** `.pre-commit-config.yaml` validates commit subjects via `.venv/bin/python tool/dev_checks.py commit-msg <file>` after hooks are installed (`pre-commit install --hook-type commit-msg`).
 - **Protect Published History:** Never `git commit --amend`, `git rebase`, or `git push --force` on published/shared history unless explicitly instructed by the user. Never push to a remote unless the user asks.
@@ -237,7 +239,22 @@ Whenever you change any category in the left column, you **MUST** update every c
 | **Architecture, pipeline stages, or roadmap status** (completing or adding roadmap items) | [`docs/architecture.md`](./architecture.md), [`docs/features.md`](./features.md), [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) (if milestone status changed), [`README.md`](../README.md) (highlights if major), [`docs/changelog.md`](./changelog.md) |
 | **Agent rules, routing table, or doc structure** (`docs/*.md`, `AGENTS.md`) | [`AGENTS.md`](../AGENTS.md), [`docs/README.md`](./README.md), [`docs/agent-workflow.md`](./agent-workflow.md), [`README.md`](../README.md) (if doc map changed) |
 | **CI, pre-commit hooks, or developer guardrail scripts** (`.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `tool/dev_checks.py`) | [`docs/agent-workflow.md`](./agent-workflow.md), [`docs/contributing.md`](./contributing.md), [`docs/cli-usage.md`](./cli-usage.md), [`docs/modules.md`](./modules.md), [`docs/function-reference.md`](./function-reference.md), [`docs/testing.md`](./testing.md) (if tests added), [`AGENTS.md`](../AGENTS.md), [`docs/changelog.md`](./changelog.md) |
-| **External research reports** (`research/*.md`) | [`research/README.md`](../research/README.md), [`research/`](../research/README.md), [`docs/features.md`](./features.md), [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) (roadmap pointer only — do not mark as implemented) |
+| **External research reports** (`research/*.md`) | [`research/README.md`](../research/README.md), [`docs/features.md`](./features.md), [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) (roadmap pointer only — do not mark as implemented) |
+
+---
+
+## 7. Cross-Session Stage Tracking (v2 Refactor)
+
+The v2 refactor spans multiple sessions and coding agents. [`v2-refactor-plan.md`](./v2-refactor-plan.md) is the single live tracker:
+
+1. **Start of session:** Read the **Session Progress Board** at the top, confirm the next non-`Done` stage and its dependencies, and open that stage's **Stage Card**. Verify `git status --short` is clean and `git log -3 --oneline` matches the recorded commit.
+2. **During the session:** Keep changes scoped to that Stage Card. If scope shifts, record the decision and follow-ups in the card's Handoff Note in the same commit.
+3. **End of session (same atomic commit):**
+   - Check off completed items in the Stage Card and add a concise **Handoff Note** (decisions, edge cases, follow-up work).
+   - Update the **Session Progress Board** row: `Status`, `Commit` (`HEAD` or short hash), `Tests` (collected test count), and `Next Session`.
+   - Update [`docs/changelog.md`](./changelog.md) and every affected document per the [Documentation Sync Matrix](#6-documentation-sync-matrix).
+   - Run all Section 3 quality gates and commit with a Conventional Commit.
+4. **Status rules:** `Planned` -> `In Progress` -> `Done`. Never leave a stage `In Progress` without recording the blocker in its Handoff Note. `Done` requires code + tests + synchronized docs in one passing commit.
 
 ---
 
@@ -245,6 +262,7 @@ Whenever you change any category in the left column, you **MUST** update every c
 
 - [Agent Entry Point (`AGENTS.md`)](../AGENTS.md)
 - [Documentation Index](./README.md)
+- [v2 Refactor Plan & Stage Tracker](./v2-refactor-plan.md)
 - [Testing & QA Guide](./testing.md)
 - [Game-Text Integrity](./game-text-integrity.md)
 - [Contributing Guide](./contributing.md)

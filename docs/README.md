@@ -13,7 +13,7 @@ Welcome to the documentation hub for **`lom-vie-translate` (v0.2.0)** — an asy
 | Document | Description |
 | --- | --- |
 | [`features.md`](./features.md) | Complete inventory of implemented v0.2.0 features and the phased improvement roadmap (Phases 0–3, including Phase 0.5 readiness). |
-| [`v2-refactor-plan.md`](./v2-refactor-plan.md) | Concrete v2 refactor backlog (M0 ready, M1 validators/auto-heal, M2 Aho-Corasick/atomic writes, M3 reliability/throughput) with acceptance criteria. |
+| [`v2-refactor-plan.md`](./v2-refactor-plan.md) | Concrete v2 refactor backlog with the live **Session Progress Board**, Stage 0a–9 cards, cross-session handoff protocol, and acceptance criteria (M0 complete, M1–M3 planned). |
 | [`configuration.md`](./configuration.md) | Full `.env` secrets and `config.toml` (`Provider -> Tier & Model -> Task`, `[run]`) schema, provider presets, and route overrides. |
 | [`cli-usage.md`](./cli-usage.md) | Runnable guide to the Zero-UABEA 3-step workflow, `lom-translate` modes & flags, all 6 console scripts, 10 user `tool/` utilities, and developer guardrail commands. |
 | [`troubleshooting.md`](./troubleshooting.md) | Practical Issue / Cause / Fix cookbook for config errors, rate limits, local servers, `.bak` restoration, JSON formats, and tests. |

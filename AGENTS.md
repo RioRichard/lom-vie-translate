@@ -5,7 +5,8 @@ This file is the fast-start operational guide for AI and coding agents working i
 ## Project Snapshot
 
 - **Project:** `lom-vie-translate` **v0.2.0** — async **Chinese (Simplified)** (`ChineseSimplified`) → **Vietnamese** localization toolkit for ***Legend of Mortal***.
-- **Active refactor branch:** `refactor/v2-next` (created from `main` `e04e0f8`); v2 refactor backlog and acceptance criteria live in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md).
+- **Active refactor branch:** `refactor/v2-next` (created from `main` `e04e0f8`).
+- **Live v2 stage tracker:** Milestone 0 (Stages 0a–0b) is complete; check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) first and start the first non-`Done` stage (next: **Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine**).
 - **Stack:** Python **3.12** (`>=3.11,<3.14`), managed strictly with **`uv`** + `pyproject.toml` (`hatchling`, `uv.lock`) into `.venv`.
 - **Core dependencies:** `litellm`, `pydantic` v2, `python-dotenv`, `aiofiles`, `tqdm`; dev tools: `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `pre-commit` (plus `types-aiofiles`, `types-tqdm`).
 - **Console scripts (`.venv/bin/`):** `lom-translate`, `lom-improve-glossary`, `lom-unpack-game`, `lom-patch-game`, `lom-build-flowchart`, `lom-build-matrix`.
@@ -58,12 +59,12 @@ Full specifications live in [`docs/agent-workflow.md`](./docs/agent-workflow.md)
 
 Follow the complete playbook in [`docs/agent-workflow.md`](./docs/agent-workflow.md):
 
-1. **Orient:** Read `AGENTS.md` and the mapped `docs/` (plus `research/` if designing new capabilities).
+1. **Orient:** Read `AGENTS.md` and the mapped `docs/` (plus `research/` if designing new capabilities). For v2 refactor work, check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) and start the first non-`Done` stage whose dependencies are complete.
 2. **Inspect:** Read target `src/` or `tool/` files and their matching `tests/` before editing.
 3. **Implement:** Make minimal, scoped changes honoring all guardrails above.
 4. **Test:** Add or update unit/async tests in `tests/` covering new behavior and edge cases.
 5. **Format & Verify:** Run `.venv/bin/ruff format <changed_py_files>`, `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, and `.venv/bin/pytest -v`.
-6. **Sync Docs:** Update every affected file per the Documentation Sync Matrix in [`docs/agent-workflow.md`](./docs/agent-workflow.md) (including [`docs/changelog.md`](./docs/changelog.md)).
+6. **Sync Docs:** Update every affected file per the Documentation Sync Matrix in [`docs/agent-workflow.md`](./docs/agent-workflow.md) (including [`docs/changelog.md`](./docs/changelog.md)). For v2 stages, also check off the Stage Card, add its Handoff Note, and update its row in the Session Progress Board.
 7. **Audit & Commit:** Inspect `git status` and `git diff --cached` for hygiene/broken links, then create an atomic session commit using Conventional Commits (validated by the `commit-msg` hook).
 
 ## Task-to-Doc & Research Routing Table
