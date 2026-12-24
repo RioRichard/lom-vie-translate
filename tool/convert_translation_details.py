@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+from src.utils import atomic_write_json
+
 
 def convert_old_to_new_format(old_data: dict[str, dict[str, str]]) -> list[dict[str, str]]:
     """Converts old translation_details.json format to the new list format.
@@ -70,8 +72,7 @@ def main():
     new_data = convert_old_to_new_format(old_data)
 
     try:
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(new_data, f, ensure_ascii=False, indent=2)
+        atomic_write_json(output_path, new_data, indent=2)
         print(f"Successfully converted {input_path} to {output_path}")
     except Exception as e:
         print(f"Error writing output file {output_path}: {e}")

@@ -9,6 +9,8 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from src.utils import atomic_write_json
+
 LEAN_CSV_SIG = (
     b"\x03\x00\x00\x00 = \x00\x02\x00\x00\x00\\n\x00\x00\x04\x00\x00\x00 // \x00\x00\x00\x00"
 )
@@ -406,12 +408,8 @@ class StoryFlowchart(BaseModel):
         )
 
     def to_json_file(self, path: str | Path, indent: int | None = 2) -> Path:
-        """Serialize flowchart to a UTF-8 JSON file with ``ensure_ascii=False``."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(self.model_dump(mode="json"), ensure_ascii=False, indent=indent)
-        target.write_text(payload, encoding="utf-8")
-        return target
+        """Serialize flowchart to a UTF-8 JSON file atomically with ``ensure_ascii=False``."""
+        return atomic_write_json(path, self.model_dump(mode="json"), indent=indent)
 
     @classmethod
     def from_json_file(cls, path: str | Path) -> Self:

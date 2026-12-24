@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.utils import parse_json_entries
+from src.utils import atomic_write_json, atomic_write_text, parse_json_entries
 
 LEAN_CSV_SIG = (
     b"\x03\x00\x00\x00 = \x00\x02\x00\x00\x00\\n\x00\x00\x04\x00\x00\x00 // \x00\x00\x00\x00"
@@ -361,10 +361,7 @@ def extract_lean_local_jsons(
                     ]
                 },
             }
-            out_path.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            atomic_write_json(out_path, payload, indent=2)
             written_paths.append(out_path)
 
     return written_paths
@@ -795,7 +792,7 @@ def build_patched_assets(
     written_scripts: list[Path] = []
     for filename, content in scripts_map.items():
         script_path = out_patch_dir / filename
-        script_path.write_text(content, encoding="utf-8")
+        atomic_write_text(script_path, content)
         if filename.endswith(".sh"):
             script_path.chmod(0o755)
         written_scripts.append(script_path)

@@ -9,6 +9,7 @@ This document defines the non-negotiable domain invariants for localizing ***Leg
 Vietnamese diacritics (e.g., `Triệu Hoạt`, `Đường Mặc Linh`, `Ngụy Cúc`) and Simplified Chinese source strings (e.g., `赵活`, `唐默铃`) are corrupted or rendered unreadable if serialized with platform-default encodings or ASCII-escaped JSON (`\uXXXX`).
 
 - **File I/O:** Always pass `encoding="utf-8"` explicitly to `open()`, `aiofiles.open()`, `Path.read_text()`, `Path.write_text()`, and `logging.FileHandler()`. Never rely on the OS locale default.
+- **Atomic Persistence:** All JSON/TXT outputs (per-file translations, `translation_details.json`, `translation_pairs.txt`, glossaries, `story_flowchart.json`, `relationship_matrix.json`, Unity extraction JSON/patch scripts, and tool outputs) are written through `src/utils.py` atomic helpers (`atomic_write_text` / `atomic_write_json` / async variants) using a sibling temp file, `fsync`, `os.replace`, permission preservation, and error cleanup so a crash or failed write never leaves a truncated target or stray `.tmp` file.
 - **JSON Serialization:** Always pass `ensure_ascii=False` to `json.dump()` and `json.dumps()`. Tests explicitly assert `"\\u" not in raw_json` for `story_flowchart.json` and `relationship_matrix.json`.
 - **Line-Break Encoding Contract:**
   - Inside per-file JSON outputs (`<output_dir>/json/*.json`) and in-memory `translation_pairs`, store **real** `\r` and `\n` characters (`postprocess_text(..., for_json=True)`).

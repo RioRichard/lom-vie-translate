@@ -7,11 +7,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.glossary import find_original_matches, load_glossary, load_glossary_async
+from src.glossary import (
+    _persist_synced_glossary,
+    find_original_matches,
+    load_glossary,
+    load_glossary_async,
+)
 from src.prompt_preparer import prepare_prompt_data
+from src.relationship_matrix import RelationshipMatrix
+from src.story_flowchart import StoryFlowchart
 from src.utils import (
     CONTEXT_AWARE_IMPROVE_RULE_PROMPT,
     IMPROVE_RULE_PROMPT,
+    async_atomic_write_json,
+    async_atomic_write_text,
+    atomic_write_json,
+    atomic_write_text,
     build_translation_prompt,
     parse_json_entries,
     postprocess_text,
@@ -489,3 +500,129 @@ async def test_prepare_prompt_data_raw_preprocessing_and_story_context() -> None
     assert ui_item["script_id"] is None
     assert ui_item["story_context_header"] is None
     assert CONTEXT_AWARE_IMPROVE_RULE_PROMPT not in ui_item["prompt"]
+
+
+def _tmp_leftovers(directory: Path) -> list[Path]:
+    return [p for p in directory.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_atomic_write_helpers_utf8_json_and_permissions(tmp_path: Path) -> None:
+    nested_json = tmp_path / "deep" / "out" / "data.json"
+    payload = {"Name": "赵活", "Text": "Triệu Hoạt\nĐường Môn", "Nested": [1, 2]}
+    target = atomic_write_json(nested_json, payload, indent=2)
+    assert target == nested_json
+    raw_json = nested_json.read_text(encoding="utf-8")
+    assert '"赵活"' in raw_json
+    assert "\\u" not in raw_json
+    assert "Triệu Hoạt\\nĐường Môn" in raw_json
+    assert json.loads(raw_json) == payload
+    assert _tmp_leftovers(nested_json.parent) == []
+
+    txt_path = tmp_path / "pairs.txt"
+    atomic_write_text(txt_path, "原=Nguyên\r\n第二=Dòng 2")
+    assert txt_path.read_bytes().decode("utf-8") == "原=Nguyên\r\n第二=Dòng 2"
+    assert _tmp_leftovers(tmp_path) == []
+
+    txt_path.chmod(0o640)
+    atomic_write_text(txt_path, "updated")
+    assert txt_path.read_text(encoding="utf-8") == "updated"
+    assert (txt_path.stat().st_mode & 0o777) == 0o640
+    assert _tmp_leftovers(tmp_path) == []
+
+
+def test_atomic_write_preserves_target_and_cleans_temp_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    json_path = tmp_path / "state.json"
+    original_json = '{"old": "giữ nguyên"}'
+    json_path.write_text(original_json, encoding="utf-8")
+
+    with pytest.raises(TypeError):
+        atomic_write_json(json_path, {"bad": object()})
+    assert json_path.read_text(encoding="utf-8") == original_json
+    assert _tmp_leftovers(tmp_path) == []
+
+    txt_path = tmp_path / "state.txt"
+    original_txt = "bản cũ"
+    txt_path.write_text(original_txt, encoding="utf-8")
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr("src.utils.os.replace", failing_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        atomic_write_text(txt_path, "bản mới")
+    assert txt_path.read_text(encoding="utf-8") == original_txt
+    assert _tmp_leftovers(tmp_path) == []
+
+
+async def test_async_atomic_write_helpers_utf8_json_and_failure_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    json_path = tmp_path / "async" / "details.json"
+    payload = {"Name": "唐门", "Translated": "Đường Môn"}
+    await async_atomic_write_json(json_path, payload, indent=2)
+    assert json.loads(json_path.read_text(encoding="utf-8")) == payload
+    assert "\\u" not in json_path.read_text(encoding="utf-8")
+    assert _tmp_leftovers(json_path.parent) == []
+
+    txt_path = tmp_path / "async" / "pairs.txt"
+    await async_atomic_write_text(txt_path, "唐门=Đường Môn")
+    assert txt_path.read_text(encoding="utf-8") == "唐门=Đường Môn"
+    assert _tmp_leftovers(txt_path.parent) == []
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError("async replace failure")
+
+    monkeypatch.setattr("src.utils.os.replace", failing_replace)
+    with pytest.raises(OSError, match="async replace failure"):
+        await async_atomic_write_text(txt_path, "new content")
+    assert txt_path.read_text(encoding="utf-8") == "唐门=Đường Môn"
+    assert _tmp_leftovers(txt_path.parent) == []
+
+
+async def test_atomic_output_writers_leave_no_temp_files_and_are_failure_safe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fc_path = tmp_path / "flowchart.json"
+    rm_path = tmp_path / "matrix.json"
+    StoryFlowchart().to_json_file(fc_path)
+    RelationshipMatrix().to_json_file(rm_path)
+    assert json.loads(fc_path.read_text(encoding="utf-8")) == {"characters": {}, "scripts": {}}
+    assert json.loads(rm_path.read_text(encoding="utf-8")) == {
+        "characters": {},
+        "archetypes": {},
+        "pairs": {},
+    }
+    assert _tmp_leftovers(tmp_path) == []
+
+    glossary_json = tmp_path / "glossary" / "glossary.json"
+    glossary_txt = tmp_path / "glossary" / "glossary.txt"
+    entries = [{"Name": "Character/c1", "Original": "赵活", "Translated": "Triệu Hoạt"}]
+    await _persist_synced_glossary(glossary_json, glossary_txt, entries, changed=True)
+    assert json.loads(glossary_json.read_text(encoding="utf-8")) == entries
+    assert glossary_txt.read_text(encoding="utf-8") == "赵活=Triệu Hoạt"
+    assert _tmp_leftovers(glossary_json.parent) == []
+
+    sentinel = '{"sentinel": true}'
+    for path in (fc_path, rm_path, glossary_json, glossary_txt):
+        path.write_text(sentinel, encoding="utf-8")
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("src.utils.os.replace", failing_replace)
+    with pytest.raises(OSError, match="disk full"):
+        StoryFlowchart().to_json_file(fc_path)
+    with pytest.raises(OSError, match="disk full"):
+        RelationshipMatrix().to_json_file(rm_path)
+    with pytest.raises(OSError, match="disk full"):
+        await _persist_synced_glossary(glossary_json, glossary_txt, entries, changed=True)
+
+    for path in (fc_path, rm_path, glossary_json, glossary_txt):
+        assert path.read_text(encoding="utf-8") == sentinel
+    assert _tmp_leftovers(tmp_path) == []
+    assert _tmp_leftovers(glossary_json.parent) == []

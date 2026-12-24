@@ -379,8 +379,11 @@ Resolves Vietnamese wuxia pronoun rules (*xưng hô*) per directed character pai
 
 ### 9. `src/utils.py`
 
-Shared text normalization, schema parsing, special-token definitions, and LLM prompt assembly.
+Shared text normalization, schema parsing, special-token definitions, atomic write helpers, and LLM prompt assembly.
 
+- **`atomic_write_text(path, content) -> Path`**: Atomically writes UTF-8 text (exact newlines, no platform translation) via a unique dot-prefixed sibling `.tmp` file, `flush()` + `os.fsync()`, preserved existing permissions, and `os.replace()`. Creates parent directories; on any failure removes the temp file and leaves the previous target untouched.
+- **`atomic_write_json(path, data, *, indent=2) -> Path`**: Serializes with `json.dumps(..., ensure_ascii=False, indent=indent)` before creating any temp file (so serialization errors never touch the target), then delegates to `atomic_write_text()`.
+- **`async_atomic_write_text(path, content)` / `async_atomic_write_json(path, data, *, indent=2)`**: Async wrappers delegating to the sync helpers via `asyncio.to_thread()` for use in producer-consumer pipelines and async glossary sync.
 - **`preprocess_text(text: str) -> str`**: Strips outer whitespace and replaces `\r` -> `[|]` and `\n` -> `[||]` so in-game line breaks survive LLM generation intact.
 - **`postprocess_text(text: str, for_json: bool = True) -> str`**:
   - Strips whitespace, restores `[|]` -> `\r` and `[||]` -> `\n`, removes stray markdown `**`, collapses `\n\n` -> `\n` and `\\n\\n` -> `\\n`, and strips leading `"Đây là bản dịch:\n"`.

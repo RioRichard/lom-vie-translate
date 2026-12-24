@@ -910,3 +910,48 @@ async def test_process_entry_real_engine_hard_exhaustion_returns_original_and_ne
     assert run_stats["failed"] == 2
     assert translation_pairs == {}
     assert contextual_pairs == {}
+
+
+async def test_process_json_file_atomic_write_preserves_existing_output_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_data = {
+        "Language": "ChineseSimplified",
+        "entries": {"Array": [{"Name": "Story/Atomic1", "Text": "你好"}]},
+    }
+    source_file = tmp_path / "story.json"
+    file_content = json.dumps(source_data, ensure_ascii=False)
+    source_file.write_text(file_content, encoding="utf-8")
+
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(text="Xin chào", succeeded=True)
+    )
+
+    json_output_dir = tmp_path / "json_out"
+    json_output_dir.mkdir()
+    output_path = json_output_dir / "story.json"
+    sentinel = '{"sentinel": "previous output"}'
+    output_path.write_text(sentinel, encoding="utf-8")
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr("src.utils.os.replace", failing_replace)
+
+    all_data_dict: list[dict] = []
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=all_data_dict,
+        translation_pairs={},
+        engine=engine,
+        mode="translate",
+        json_output_dir=json_output_dir,
+    )
+
+    assert output_path.read_text(encoding="utf-8") == sentinel
+    assert all_data_dict == []
+    assert [p for p in json_output_dir.iterdir() if p.name.endswith(".tmp")] == []

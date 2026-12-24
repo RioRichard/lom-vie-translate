@@ -18,7 +18,12 @@ from src.story_flowchart import (
     StoryFlowchart,
     sync_characters_from_glossary,
 )
-from src.utils import SPECIAL_CHARS, parse_json_entries
+from src.utils import (
+    SPECIAL_CHARS,
+    async_atomic_write_json,
+    async_atomic_write_text,
+    parse_json_entries,
+)
 
 
 def _resolve_glossary_files(
@@ -1035,8 +1040,7 @@ async def _persist_synced_glossary(
 ) -> None:
     """Write synced glossary JSON list and deduplicated TXT when changed or missing."""
     if changed or not target_json_path.is_file():
-        async with aiofiles.open(target_json_path, "w", encoding="utf-8") as f:
-            await f.write(json.dumps(final_entries, ensure_ascii=False, indent=2))
+        await async_atomic_write_json(target_json_path, final_entries, indent=2)
 
     if changed or not target_txt_path.is_file():
         txt_lines = list(
@@ -1046,8 +1050,7 @@ async def _persist_synced_glossary(
                 if entry.get("Original") and entry.get("Translated")
             )
         )
-        async with aiofiles.open(target_txt_path, "w", encoding="utf-8") as f:
-            await f.write("\n".join(txt_lines))
+        await async_atomic_write_text(target_txt_path, "\n".join(txt_lines))
 
 
 async def autocheck_and_sync_glossary(

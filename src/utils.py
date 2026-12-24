@@ -1,7 +1,77 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 import unicodedata
+import uuid
+from pathlib import Path
 from typing import Any
+
+
+def atomic_write_text(path: str | Path, content: str) -> Path:
+    """Write UTF-8 text atomically via a sibling temp file and ``os.replace``.
+
+    The temp file is created in the destination directory so the final replace
+    is atomic on the same filesystem. Existing target permissions are preserved;
+    on any error the previous target is untouched and the temp file is removed.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    previous_mode: int | None = None
+    if target.exists():
+        previous_mode = target.stat().st_mode & 0o7777
+
+    tmp_path: Path | None = None
+    try:
+        for _ in range(100):
+            candidate = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
+            try:
+                tmp_file = open(candidate, "x", encoding="utf-8", newline="")
+            except FileExistsError:
+                continue
+            tmp_path = candidate
+            break
+        else:
+            raise FileExistsError(f"Could not create temporary file for {target}")
+
+        with tmp_file:
+            tmp_file.write(content)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+
+        if previous_mode is not None:
+            os.chmod(tmp_path, previous_mode)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return target
+
+
+def atomic_write_json(path: str | Path, data: Any, *, indent: int | None = 2) -> Path:
+    """Serialize JSON with ``ensure_ascii=False`` and write it atomically as UTF-8."""
+    payload = json.dumps(data, ensure_ascii=False, indent=indent)
+    return atomic_write_text(path, payload)
+
+
+async def async_atomic_write_text(path: str | Path, content: str) -> Path:
+    """Async wrapper around :func:`atomic_write_text` using a worker thread."""
+    return await asyncio.to_thread(atomic_write_text, path, content)
+
+
+async def async_atomic_write_json(
+    path: str | Path,
+    data: Any,
+    *,
+    indent: int | None = 2,
+) -> Path:
+    """Async wrapper around :func:`atomic_write_json` using a worker thread."""
+    return await asyncio.to_thread(atomic_write_json, path, data, indent=indent)
 
 
 def preprocess_text(text: str) -> str:

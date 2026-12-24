@@ -20,7 +20,7 @@ from src.glossary import (
 )
 from src.logger import logger
 from src.translator import TranslationEngine
-from src.utils import postprocess_text
+from src.utils import async_atomic_write_json, async_atomic_write_text, postprocess_text
 
 
 async def file_producer(
@@ -599,17 +599,16 @@ async def main_async(argv: list[str] | None = None) -> None:
 
     # --- Save Results ---
     details_file = details_output_dir / "translation_details.json"
-    async with aiofiles.open(details_file, "w", encoding="utf-8") as f:
-        await f.write(json.dumps(all_data_dict, ensure_ascii=False, indent=2))
+    await async_atomic_write_json(details_file, all_data_dict, indent=2)
 
     pairs_file = pairs_output_dir / "translation_pairs.txt"
-    async with aiofiles.open(pairs_file, "w", encoding="utf-8") as f:
-        await f.write(
-            "\n".join(
-                f"{postprocess_text(original, for_json=False)}={postprocess_text(translated, for_json=False)}"
-                for original, translated in translation_pairs.items()
-            )
-        )
+    await async_atomic_write_text(
+        pairs_file,
+        "\n".join(
+            f"{postprocess_text(original, for_json=False)}={postprocess_text(translated, for_json=False)}"
+            for original, translated in translation_pairs.items()
+        ),
+    )
 
     # --- Final Summary ---
     run_end = time.time()

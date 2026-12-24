@@ -9,7 +9,7 @@ from tqdm import tqdm
 from src.config import load_config
 from src.logger import logger
 from src.translator import TranslationEngine
-from src.utils import build_translation_prompt, parse_json_entries
+from src.utils import atomic_write_json, build_translation_prompt, parse_json_entries
 
 
 async def improve_glossary_prompts(
@@ -181,8 +181,7 @@ async def main(argv: list[str] | None = None) -> None:
     )
 
     output_file_path = output_dir / f"improved_glossary_prompts_{glossary_path.stem}.json"
-    with open(output_file_path, "w", encoding="utf-8") as f:
-        json.dump(improved, f, ensure_ascii=False, indent=4)
+    atomic_write_json(output_file_path, improved, indent=4)
     logger.info(f"Improved glossary saved to: {output_file_path}")
 
 

@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 
+from src.utils import atomic_write_json, atomic_write_text
+
 
 def text_process(text: str) -> str:
     text = text.replace("\n", "\\n").replace("\r", "\\r").strip()
@@ -46,12 +48,10 @@ def create_grossary(
         txt_lines.append(f"{original_text}={translated_text}")
 
     # Write JSON output
-    with open(output_json_path, "w", encoding="utf-8") as f:
-        json.dump(glossary, f, ensure_ascii=False, indent=2)
+    atomic_write_json(output_json_path, glossary, indent=2)
 
     # Write TXT output
-    with open(output_txt_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(txt_lines))
+    atomic_write_text(output_txt_path, "\n".join(txt_lines))
 
 
 def create_aggregated_glossary(
@@ -92,13 +92,11 @@ def create_aggregated_glossary(
                     )
 
     # Write aggregated JSON output
-    with open(output_json_path, "w", encoding="utf-8") as f:
-        json.dump(all_glossary, f, ensure_ascii=False, indent=2)
+    atomic_write_json(output_json_path, all_glossary, indent=2)
 
     # Write aggregated TXT output (remove duplicates)
     unique_txt_lines = list(dict.fromkeys(all_txt_lines))
-    with open(output_txt_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(unique_txt_lines))
+    atomic_write_text(output_txt_path, "\n".join(unique_txt_lines))
 
 
 if __name__ == "__main__":

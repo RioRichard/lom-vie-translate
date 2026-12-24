@@ -8,12 +8,17 @@ from collections.abc import Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import aiofiles
 from tqdm.asyncio import tqdm as async_tqdm
 
 from src.logger import logger
 from src.prompt_preparer import prepare_prompt_data
-from src.utils import SPECIAL_CHARS, build_translation_prompt, parse_json_entries, preprocess_text
+from src.utils import (
+    SPECIAL_CHARS,
+    async_atomic_write_json,
+    build_translation_prompt,
+    parse_json_entries,
+    preprocess_text,
+)
 
 if TYPE_CHECKING:
     from src.translator import TranslationEngine
@@ -501,8 +506,7 @@ async def process_json_file(
         else:
             data["entries"] = final_translations
 
-        async with aiofiles.open(output_path, "w", encoding="utf-8") as f:
-            await f.write(json.dumps(data, ensure_ascii=False, indent=2))
+        await async_atomic_write_json(output_path, data, indent=2)
 
         await _process_and_store_results(
             file_name=file_name,

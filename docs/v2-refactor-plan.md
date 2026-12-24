@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestone 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), and Stage 3 (`M2.1`) are complete; Stage 4 (`M2.2`) is next. Stages 4–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestone 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), and Milestone 2 (Stages 3–4) are complete; Stage 5 (`M3.1`) is next. Stages 5–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -32,9 +32,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `d04ae89` | 69 collected (10 test modules) | Completed |
 | **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | **Done** | `6767068` | 100 collected (11 test modules) | Completed |
 | **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | **Done** | `15244fa` | 115 collected (11 test modules) | Completed |
-| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | **Done** | `HEAD` | 119 collected (11 test modules) | Start **Stage 4 (`M2.2`)** |
-| **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Start **Stage 4 (`M2.2`)** |
-| **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Blocked on Stages 2 & 4 |
+| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | **Done** | `32c945d` | 119 collected (11 test modules) | Completed |
+| **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | **Done** | `HEAD` | 124 collected (11 test modules) | Start **Stage 5 (`M3.1`)** |
+| **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Start **Stage 5 (`M3.1`)** |
 | **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | Planned | — | — | Blocked on Stage 4 |
 | **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Blocked on Stage 0b |
 | **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Blocked on Stages 2 & 7 |
@@ -45,6 +45,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 2 handoff note:** Validation is now wired into `TranslationEngine.translate_text()` and `process_entry()` with `ValidationConfig` under `[validation]` (defaults: `enabled=true`, `auto_heal=true`, `soft_max_retries=2`, all 7 validator toggles `true`, `length_ratio_min=0.3`, `length_ratio_max=6.0`, `length_ratio_min_chars=6`, `short_phrase_max_chars=60`). Hard failures consume existing route/global attempts with corrective prompts and exhaust to original text (`succeeded=False`, `validation_outcome="hard_failed"`); soft failures re-prompt up to `soft_max_retries` then accept with warnings (`"soft_accepted"`). Auxiliary non-game JSON calls can pass `validate_output=False` (used by relationship enrichment). New `run_stats`/logger fields: `validation_warnings`, `validation_retries`, `validation_failures`. Suite is 115 collected tests (99 test functions across 11 modules); Stage 3 starts from a clean tree.
 >
 > **Stage 3 handoff note:** `find_original_matches()` now uses `pyahocorasick>=2.0` (locked at `2.3.1`) through a bounded 8-entry LRU cache keyed by glossary dictionary identity plus a full `(key, value)` snapshot; in-place value/key changes and reordering rebuild the automaton automatically. Output parity with the old linear implementation is exact, including nested/substring matches (not filtered), duplicate translation values, once-per-term deduplication across repeated occurrences, empty-key skipping, and stable longest-first ordering with insertion-order ties. Importing `src.glossary` constructs no automaton. Suite is 119 collected tests (103 test functions across 11 modules); Stage 4 (`M2.2`) starts from a clean tree.
+>
+> **Stage 4 handoff note:** `src/utils.py` adds synchronous and async atomic UTF-8 text/JSON helpers (`atomic_write_text`, `atomic_write_json`, `async_atomic_write_text`, `async_atomic_write_json`) using sibling temp files, `os.replace`, fsync, preserved target permissions, and cleanup on error. Adopted across per-file translated JSONs, `translation_details.json`, `translation_pairs.txt`, glossary JSON/TXT, flowchart/matrix JSON, Unity extraction JSON/patch scripts, and glossary CLI tools. Suite is 124 collected tests (108 test functions across 11 modules); Stage 5 (`M3.1`) starts from a clean tree.
 
 ---
 
@@ -153,9 +155,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 2 — Performance & Crash-Safe Persistence *(In Progress — Stage 3 complete; Stage 4 planned)*
+### Milestone 2 — Performance & Crash-Safe Persistence *(Completed)*
 
-#### Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick) *(Done — `HEAD`)*
+#### Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick) *(Done — `32c945d`)*
 
 **Goal:** Replace linear glossary substring scanning in `find_original_matches()` with a cached Aho-Corasick automaton while preserving exact output semantics.
 
@@ -184,7 +186,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 4 (`M2.2`) — Shared Atomic UTF-8 / JSON Persistence *(Planned)*
+#### Stage 4 (`M2.2`) — Shared Atomic UTF-8 / JSON Persistence *(Done — `HEAD`)*
 
 **Goal:** Prevent partially-written or corrupted output files by adding shared atomic write helpers and adopting them across all generated outputs, glossaries, flowcharts, and matrices.
 
@@ -198,17 +200,17 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - Documentation: `docs/modules.md`, `docs/function-reference.md`, `docs/architecture.md`, `docs/game-text-integrity.md` (if line-break/UTF-8 write contract clarified), `docs/testing.md`, `docs/changelog.md`, tracker.
 
 **Implementation checklist:**
-- [ ] Add shared atomic text and JSON write helpers in `src/utils.py` using UTF-8, `ensure_ascii=False`, a temporary file in the target directory, `os.replace`, and cleanup on error (support async callers cleanly where needed).
-- [ ] Adopt atomic writes for per-file translated JSONs, `translation_details.json`, `translation_pairs.txt`, glossary `.json`/`.txt`, `story_flowchart.json`, `relationship_matrix.json`, and related state/output files.
-- [ ] Preserve existing formatting contracts (JSON indentation/UTF-8, line-break escaping in `.txt` pairs, permissions where relevant).
+- [x] Add shared atomic text and JSON write helpers in `src/utils.py` using UTF-8, `ensure_ascii=False`, a temporary file in the target directory, `os.replace`, and cleanup on error (support async callers cleanly where needed).
+- [x] Adopt atomic writes for per-file translated JSONs, `translation_details.json`, `translation_pairs.txt`, glossary `.json`/`.txt`, `story_flowchart.json`, `relationship_matrix.json`, and related state/output files.
+- [x] Preserve existing formatting contracts (JSON indentation/UTF-8, line-break escaping in `.txt` pairs, permissions where relevant).
 
 **Acceptance tests & checks:**
-- [ ] Atomic helper tests verify UTF-8 + `ensure_ascii=False`, previous target file remains intact when a simulated write/serialization failure occurs, and no temp files are left behind.
-- [ ] Output writer tests confirm atomic adoption across JSON/TXT details/pairs/glossary/flowchart/matrix paths.
-- [ ] Existing Unity asset, flowchart, matrix, and glossary tests remain green.
-- [ ] Docs updated.
+- [x] Atomic helper tests verify UTF-8 + `ensure_ascii=False`, previous target file remains intact when a simulated write/serialization failure occurs, and no temp files are left behind.
+- [x] Output writer tests confirm atomic adoption across JSON/TXT details/pairs/glossary/flowchart/matrix paths.
+- [x] Existing Unity asset, flowchart, matrix, and glossary tests remain green.
+- [x] Docs updated.
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** Atomic helpers live in `src/utils.py` (`atomic_write_text`, `atomic_write_json`, `async_atomic_write_text`, `async_atomic_write_json`) and preserve target permissions on overwrite. Per-file JSONs, details/pairs, glossary JSON/TXT, flowchart/matrix JSON, Unity extraction JSON/patch scripts, and `tool/` glossary writers now use them. Suite is 124 collected tests across 11 modules; Stage 5 (`M3.1`) starts clean.
 
 ---
 
