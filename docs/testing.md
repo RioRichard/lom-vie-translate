@@ -1,6 +1,6 @@
 # Testing & QA Guide
 
-This guide covers how to run the automated test, lint, type-check, and pre-commit suites for `lom-vie-translate`, catalogs all 69 collected tests (61 test functions) across the 10 test modules, and documents the testing architecture and patterns used across `tests/`.
+This guide covers how to run the automated test, lint, type-check, and pre-commit suites for `lom-vie-translate`, catalogs all 100 collected tests (84 test functions) across the 11 test modules, and documents the testing architecture and patterns used across `tests/`.
 
 > **Strict Environment Rule:** Always execute `pytest`, `ruff`, `mypy`, and `pre-commit` via `.venv/bin/...` or `uv run ...`. Never invoke system `python`, `python3`, or `pip` directly.
 
@@ -63,9 +63,9 @@ Because `asyncio_mode = "auto"` is configured in `pyproject.toml`, `async def te
 
 ---
 
-## 2. Complete Testcase Catalog (10 Files, 61 Test Functions / 69 Collected Tests)
+## 2. Complete Testcase Catalog (11 Files, 84 Test Functions / 100 Collected Tests)
 
-All 69 collected tests across 61 test functions below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required). Numbered rows list test functions; `test_validate_commit_message_rejects_invalid_subjects` is parametrized over 9 cases, accounting for the difference between 61 functions and 69 collected tests.
+All 100 collected tests across 84 test functions below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required). Numbered rows list test functions; `test_validate_commit_message_rejects_invalid_subjects` and `test_output_existence_rejects_placeholders` are each parametrized over 9 cases, accounting for the difference between 84 functions and 100 collected tests.
 
 ### 2.1 `tests/test_config.py` (9 tests)
 
@@ -198,6 +198,36 @@ Validates Conventional Commit message enforcement, staged-file secret/artifact h
 | 60 | `test_check_doc_links_detects_broken_relative_link` | Verifies broken relative links are reported while external URLs, anchors, fenced code blocks, and inline code snippets are ignored. |
 | 61 | `test_dev_checks_cli_exit_codes` | Exercises `commit-msg`, `hygiene`, and `doc-links` CLI paths for both success and failure exit codes and error output. |
 
+### 2.11 `tests/test_validation.py` (23 test functions / 31 collected tests)
+
+Validates standalone dual-tier validation, token auto-healing, marker-space preservation, hard/soft validators, glossary variants, length-ratio boundaries, Vietnamese diagnostic feedback, and zero import side effects in `src/validation.py`. `test_output_existence_rejects_placeholders` is parametrized over 9 placeholder cases, accounting for the 31 collected tests in this module.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 62 | `test_auto_heal_spaced_injected_breaks` | Normalizes spaced injected breaks `[ || ]`, `[ | | ]`, and `[ | ]` into `[||]`/`[|]`. |
+| 63 | `test_auto_heal_single_and_double_brace_tokens` | Heals `{ 0 : N0 }`, `{ title }`, `{{ 0 : N0 }}`, and `{{ title }}` while preserving outer double braces. |
+| 64 | `test_auto_heal_bracketed_params_and_digits` | Heals `[ {{ 0 }} ]`, `[ { 0 } ]`, `[ { title } ]`, and `[ 0 ]` to compact bracketed tokens. |
+| 65 | `test_auto_heal_rich_text_tags` | Restores spaced closing/opening tags, attribute assignments, simple tags, and `<sprite name=gold>`. |
+| 66 | `test_auto_heal_combined_sentence_and_preserves_plain_vietnamese` | Handles a combined multi-artifact sentence, leaves plain Vietnamese prose byte-identical, and returns `""` for empty/`None`. |
+| 67 | `test_preprocess_marker_space_validation_and_missing_breaks` | Validates preprocessed `[|]`/`[||]` in marker space, heals spaced breaks, and reports dropped newline markers as missing tokens. |
+| 68 | `test_token_integrity_preserves_full_marker_inventory` | Extracts/preserves full-brace `{{0:N0}}`, bracketed `[{0}]`/`[{{0}}]`, single-brace tokens, and `[|]`/`[||]` without inner-token collisions. |
+| 69 | `test_token_integrity_reports_missing_and_extra_tokens` | Fails hard on missing and extra tokens, records each list, and emits both structured warning messages. |
+| 70 | `test_token_integrity_bracketed_placeholder_does_not_collide` | Distinguishes `[{0}]` from `{0}` in source/output, failing hard only when `[{0}]` is dropped. |
+| 71 | `test_auto_heal_prevents_false_hard_failure` | Spaced tags/tokens heal before validation so a valid candidate is clean and returns healed text. |
+| 72 | `test_output_existence_empty_none_and_whitespace` | Rejects `None`, empty strings, and whitespace-only outputs via `output_existence` hard issues. |
+| 73 | `test_output_existence_rejects_placeholders` | Parametrized over 9 placeholder values (`null`, `None`, `nil`, `undefined`, `(null)`, `[empty]`, `TODO`, `(trống)`, `N/A`) and rejects each. |
+| 74 | `test_rich_text_balanced_and_void_tags_valid` | Accepts nested balanced tags and self-contained `<sprite name=gold>` / `<quad material=mat>` void tags. |
+| 75 | `test_rich_text_unclosed_and_unmatched_closing_tags` | Reports unclosed opening tags and unmatched closing tags as hard rich-text corruption with Vietnamese details. |
+| 76 | `test_rich_text_mismatched_nesting` | Detects improperly nested closing tags (`<b><color=...>...</b></color>`) as hard failures. |
+| 77 | `test_rich_text_missing_and_extra_attribute_tags` | Fails when attributed tags lose/change attributes or add unexpected extra attribute tags. |
+| 78 | `test_lingering_cjk_detects_standard_extended_a_and_compatibility` | Soft-fails on CJK Unified Ideographs, Extension A (`\u3400`), and Compatibility (`\uf90e`), tracking `has_untranslated_cjk` and warnings. |
+| 79 | `test_verbatim_identity_and_numeric_ascii_exemption` | Soft-fails when a Chinese source is echoed verbatim, but exempts ASCII/numeric identities like `"100"`. |
+| 80 | `test_glossary_compliance_variants` | Passes exact, lowercase, NFD, and dict glossary pair variants; reports missing `orig=trans` terms on failure. |
+| 81 | `test_length_ratio_extremes_and_boundaries` | Verifies exact `0.3`/`6.0` ratio boundaries for normal-length text and 60/61-char boundary for short phrases. |
+| 82 | `test_diagnostic_feedback_formatting` | Assembles the Vietnamese corrective header, hard/soft issue diagnostics, tokens/terms, and closing re-prompt instruction. |
+| 83 | `test_validation_result_defaults_alias_and_feedback_empty` | Checks `ValidationResult` clean defaults, empty feedback, and equality between `validate_translation` and `soft_validate_translation`. |
+| 84 | `test_import_src_validation_has_zero_side_effects` | Imports `src.validation` in a clean subprocess inside an empty temp directory, exits 0, and creates no files/directories. |
+
 ---
 
 ## 3. Testing Architecture & Patterns
@@ -265,7 +295,7 @@ Before submitting a PR or ending an agent session (see [Agent Workflow](./agent-
 - [ ] Isolate `.env` and API key environment variables with `monkeypatch` (`delenv` / `setenv` / `load_dotenv`).
 - [ ] Reset `logger._file_handler` and use `monkeypatch.chdir(tmp_path)` whenever testing `main_async` or `enable_file_logging()`.
 - [ ] Cover both happy paths and failure/edge cases (e.g., `succeeded=False` cache non-pollution, anonymous character safeguards, invalid binary/config inputs, missing files).
-- [ ] Run `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` and confirm 0 errors, 100% passing tests (currently 69), and all pre-commit hooks pass.
+- [ ] Run `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` and confirm 0 errors, 100% passing tests (currently 100), and all pre-commit hooks pass.
 - [ ] Update the Testcase Catalog in this file (`docs/testing.md`) whenever tests are added, renamed, or removed.
 
 ---

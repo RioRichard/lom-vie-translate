@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestone 0 is complete (Stage 0a baseline `c77b437` + Stage 0b doc parity & live tracker). Stages 1–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestone 0 (Stages 0a–0b) and Stage 1 (`M1.1`) are complete; Stage 2 (`M1.2`) is next. Stages 2–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -29,9 +29,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | Stage | Milestone | Scope | Status | Commit | Tests | Next Session |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Stage 0a** (`M0.1`) | M0 Readiness | Baseline branch, research preservation, mypy/format baseline, pre-commit, CI, `tool/dev_checks.py` guardrails | **Done** | `c77b437` | 69 collected (10 test modules) | Completed |
-| **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `HEAD` | 69 collected (10 test modules) | Start **Stage 1 (`M1.1`)** |
-| **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | Planned | — | — | Not started |
-| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | Planned | — | — | Blocked on Stage 1 |
+| **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `d04ae89` | 69 collected (10 test modules) | Completed |
+| **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | **Done** | `HEAD` | 100 collected (11 test modules) | Start **Stage 2 (`M1.2`)** |
+| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | Planned | — | — | Start **Stage 2 (`M1.2`)** |
 | **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | Planned | — | — | Blocked on Stage 0b |
 | **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Blocked on Stage 0b |
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Blocked on Stages 2 & 4 |
@@ -40,7 +40,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Blocked on Stages 2 & 7 |
 | **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Blocked on Stages 3, 4 & 7 |
 
-> **Stage 0b handoff note:** Repository docs are synchronized to `c77b437` code; all 4 previously identified doc discrepancies are fixed; 69 tests still pass. Stage 1 starts from a clean tree with no pending doc debt.
+> **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
 
 ---
 
@@ -57,7 +57,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - Added `tool/dev_checks.py` (`commit-msg`, `hygiene`, `doc-links`), `tests/test_dev_checks.py` (14 collected tests), local-only `.pre-commit-config.yaml`, and `.github/workflows/ci.yml`.
 - **Verification:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (69 passed), `.venv/bin/pre-commit run --all-files` all exit `0`.
 
-#### Stage 0b (`M0.2`) — Documentation Parity & Live Stage Tracker *(Done — this commit, `HEAD`)*
+#### Stage 0b (`M0.2`) — Documentation Parity & Live Stage Tracker *(Done — `d04ae89`)*
 
 **Goal:** Finish v2 readiness with zero doc drift and a shared tracking surface any future session can follow.
 
@@ -69,13 +69,13 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - [x] Updated `docs/README.md`, `README.md`, `docs/features.md`, and `docs/changelog.md` to reference the live tracker and record the doc parity cleanup.
 - **Acceptance:** `tool/dev_checks.py doc-links` valid across all Markdown files; all quality gates pass with 69 collected tests.
 
-**Handoff Note:** No code or test behavior changed in Stage 0b. Stage 1 (`M1.1`) is the next unblocked stage; see the Stage 1 card below.
+**Handoff Note:** No code or test behavior changed in Stage 0b; baseline `c77b437` documentation parity fixes landed in `d04ae89` with 69 collected tests.
 
 ---
 
-### Milestone 1 — Dual-Tier Validation & Auto-Healing *(Highest Priority — Planned)*
+### Milestone 1 — Dual-Tier Validation & Auto-Healing *(In Progress — Stage 1 Done, Stage 2 Next)*
 
-#### Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine *(Planned)*
+#### Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine *(Done — `HEAD`)*
 
 **Goal:** Build a standalone `src/validation.py` module that validates every candidate translation against hard game-text invariants and soft quality signals, auto-heals benign spacing drift, and produces concise Vietnamese corrective feedback. Do not wire it into the engine in this stage.
 
@@ -87,28 +87,30 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - Documentation after code lands: `docs/testing.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker, and `AGENTS.md` baseline if test counts change.
 
 **Implementation checklist:**
-- [ ] Define validation data models (`ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` with `diagnostic_feedback`) and typed validator interfaces.
-- [ ] Implement `auto_heal_tokens(text)`: normalize benign LLM spacing around markers/tokens/tags (`[ || ]` -> `[||]`, `[ | ]` -> `[|]`, `[ {0} ]` -> `[{0}]`, `[ 0 ]` -> `[0]`, `{ 0 : N0 }` -> `{0:N0}`, `{{ 0 : N0 }}` -> `{{0:N0}}`, `{ title }` -> `{title}`, `{{ title }}` -> `{{title}}`, `</ color>` -> `</color>`, `< color = value >` -> `<color=value>`, `< color >` -> `<color>`) without altering normal Vietnamese text or dropping tokens.
-- [ ] Implement hard validators:
+- [x] Define validation data models (`ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` with `diagnostic_feedback`) and typed validator interfaces.
+- [x] Implement `auto_heal_tokens(text)`: normalize benign LLM spacing around markers/tokens/tags (`[ || ]` -> `[||]`, `[ | ]` -> `[|]`, `[ {0} ]` -> `[{0}]`, `[ 0 ]` -> `[0]`, `{ 0 : N0 }` -> `{0:N0}`, `{{ 0 : N0 }}` -> `{{0:N0}}`, `{ title }` -> `{title}`, `{{ title }}` -> `{{title}}`, `</ color>` -> `</color>`, `< color = value >` -> `<color=value>`, `< color >` -> `<color>`) without altering normal Vietnamese text or dropping tokens.
+- [x] Implement hard validators:
   - `OutputExistenceValidator`: reject empty, whitespace-only, `null`, or placeholder outputs.
   - `TokenIntegrityValidator`: preserve all source tokens and [Legend of Mortal](./game-text-integrity.md) markers (`[|]`, `[||]`, `{{0:N0}}`, `{0:N0}`, `{title}`, `{{title}}`, `[{0}]`, `[{{0}}]`, and any source tokens) exactly; report missing/extra tokens.
   - `RichTextTagIntegrityValidator`: preserve balanced/well-formed Unity rich-text tags (`<color=...>`, `</color>`, `<b>`, `</b>`, `<i>`, `</i>`, `<size=...>`, `</size>`, `<material=...>`, `</material>`, including void tags `sprite`/`quad`).
   - **Marker-space note:** `src/utils.py:preprocess_text()` encodes `\r` -> `[|]` and `\n` -> `[||]`, and `postprocess_text(for_json=True)` restores them. Stage 1 must treat `[|]`/`[||]` as first-class tokens so validation runs consistently before post-processing and does not false-fail newline markers.
-- [ ] Implement soft validators:
+- [x] Implement soft validators:
   - `LingeringCJKValidator`: detect untranslated Chinese/CJK characters left in Vietnamese output (CJK Unified Ideographs, Extension A, Compatibility Ideographs).
   - `VerbatimIdentityValidator`: detect output identical to non-trivial source text.
   - `GlossaryComplianceValidator`: check injected source -> target glossary pairs appear in the translation (use matched terms for the entry; avoid false warnings on valid variants).
   - `LengthRatioValidator`: detect extreme source/target length ratio anomalies.
-- [ ] Implement `validate_translation(...)` and `soft_validate_translation(...)` entry points returning structured results and concise Vietnamese corrective feedback (validator name, failed rule, violated tokens/terms; never include secrets).
-- [ ] Ensure importing `src.validation` has zero side effects (no file/env reads, no log creation).
+- [x] Implement `validate_translation(...)` and `soft_validate_translation(...)` entry points returning structured results and concise Vietnamese corrective feedback (validator name, failed rule, violated tokens/terms; never include secrets).
+- [x] Ensure importing `src.validation` has zero side effects (no file/env reads, no log creation).
 
 **Acceptance tests & checks:**
-- [ ] Unit tests cover auto-heal cases, every hard/soft validator with valid and failing cases, placeholder rejection, CJK detection, balanced vs unbalanced rich-text tags, glossary term variants, length-ratio boundaries, empty/None inputs, and diagnostic feedback content.
-- [ ] Confirm auto-healing does not alter normal Vietnamese text or strip valid tokens.
-- [ ] Add `tests/test_validation.py` entries to the Testcase Catalog in [`docs/testing.md`](./testing.md) and update test totals.
-- [ ] All quality gates pass (`ruff format --check .`, `ruff check .`, `mypy`, `pytest -v`, `pre-commit run --all-files`).
+- [x] Unit tests cover auto-heal cases, every hard/soft validator with valid and failing cases, placeholder rejection, CJK detection, balanced vs unbalanced rich-text tags, glossary term variants, length-ratio boundaries, empty/None inputs, and diagnostic feedback content.
+- [x] Confirm auto-healing does not alter normal Vietnamese text or strip valid tokens.
+- [x] Add `tests/test_validation.py` entries to the Testcase Catalog in [`docs/testing.md`](./testing.md) and update test totals.
+- [x] All quality gates pass (`ruff format --check .`, `ruff check .`, `mypy`, `pytest -v`, `pre-commit run --all-files`).
 
 **Handoff notes for Stage 2:** `tests/test_validation.py` may be updated in Stage 2 only if shared test fixtures are needed. Stage 2 will wire these validators into `src/config.py`, `src/translator.py`, and `src/file_processor.py`.
+- **Ported decisions:** full-brace token alternation recognizes `[{{0}}]`/`{{0:N0}}` before inner `{...}` and `[|]`/`[||]` as first-class markers; `auto_heal_tokens()` normalizes double-brace bracketed spacing before validation; extra tokens fail hard alongside missing tokens; glossary matching is NFC + casefold + whitespace-normalized and accepts tuple/list/dict (`Original`/`Translated` plus common aliases).
+- **Integration contract:** pass marker-space `original_text` and candidate text to `validate_translation()` before `postprocess_text()`; `glossary_matches` accepts `prompt_data["glossary_matches"]`. `ValidationResult.healed_text` is the validated candidate to post-process. Optional `hard_validators`/`soft_validators` sequences override defaults; `ValidationResult.diagnostic_feedback` is ready for corrective re-prompts and contains no secrets. Stage 1 is standalone and imports no project modules at runtime.
 
 ---
 
@@ -116,7 +118,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 **Goal:** Wire Stage 1 validation into the translation pipeline with configurable switches, auto-healing, bounded corrective re-prompts, safe hard-exhaustion fallback, and soft-exhaustion warnings.
 
-**Depends on:** Stage 1 (`M1.1`)
+**Depends on:** Stage 1 (`M1.1`) — Done
 **Reference implementation to adapt:** `origin/refactor/v2:lom_translate/translator.py` and `prompt.py` (`873aa15`) — adapt retry/correction semantics to the existing `TranslationEngine`.
 
 **Target files:**

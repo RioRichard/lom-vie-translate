@@ -99,7 +99,7 @@ Browse the master index at [`docs/README.md`](./docs/README.md), or jump straigh
 | **Architecture** | [`docs/architecture.md`](./docs/architecture.md) | Mermaid architecture diagrams, async pipeline, retry/fallback engine, and data schemas. |
 | **Architecture** | [`docs/modules.md`](./docs/modules.md) | Repository layout, dependency graph, and module map for `src/` and `tool/`. |
 | **Architecture** | [`docs/function-reference.md`](./docs/function-reference.md) | Detailed function-by-function walkthrough of algorithms and invariants. |
-| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, Ruff/mypy/pre-commit gates, and full catalog of all 69 tests (10 test files). |
+| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, Ruff/mypy/pre-commit gates, and full catalog of all 100 tests (11 test files). |
 | **QA & Domain** | [`docs/game-text-integrity.md`](./docs/game-text-integrity.md) | UTF-8 rules, preserved *Legend of Mortal* markers, *xưng hô* tone, and Unity v22 invariants. |
 | **Contributors** | [`docs/contributing.md`](./docs/contributing.md) | Dev setup, Ruff/mypy/Python 3.12 standards, adding providers/tools/tests, and PR checklist. |
 | **Contributors** | [`docs/agent-workflow.md`](./docs/agent-workflow.md) | AI/coding agent guardrails, 7-step workflow, pre-commit gates, and doc-sync matrix. |

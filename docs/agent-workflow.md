@@ -176,7 +176,7 @@ and verification results such as ruff + pytest counts>
 
 - **Subject line:** `<= 72` characters, imperative mood (`add`, `fix`, `update`, not `added`/`fixes`), lowercase after the colon, no trailing period.
 - **Scope (optional):** Short module or subsystem noun, e.g., `translator`, `glossary`, `unity`, `flowchart`, `matrix`, `config`, `cli`, `docs`, `tests`.
-- **Body (recommended for non-trivial commits):** Explain *why* rather than repeating the diff, note any domain invariants preserved, and summarize verification (e.g., `Verified: ruff check (0 errors), mypy (0 errors), pytest (69 passed).`).
+- **Body (recommended for non-trivial commits):** Explain *why* rather than repeating the diff, note any domain invariants preserved, and summarize verification (e.g., `Verified: ruff check (0 errors), mypy (0 errors), pytest (100 passed).`).
 
 ### Allowed Commit Types
 
@@ -202,7 +202,7 @@ Extracts 4 structured term categories with paired context, translates
 missing/outdated entries in two waves, and syncs character vi_name into
 story_flowchart.json and relationship_matrix.json.
 
-Verified: .venv/bin/ruff check . (0 errors), .venv/bin/mypy (0 errors), .venv/bin/pytest -v (69 passed).
+Verified: .venv/bin/ruff check . (0 errors), .venv/bin/mypy (0 errors), .venv/bin/pytest -v (100 passed).
 ```
 ```text
 fix(unity): reject trailing bytes in LeanLanguageCSV binary parser

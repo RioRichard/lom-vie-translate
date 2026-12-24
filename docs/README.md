@@ -23,14 +23,14 @@ Welcome to the documentation hub for **`lom-vie-translate` (v0.2.0)** — an asy
 | Document | Description |
 | --- | --- |
 | [`architecture.md`](./architecture.md) | System diagrams (Zero-UABEA flow, async producer-consumer pipeline, `TranslationEngine` retries/fallbacks) and data schemas. |
-| [`modules.md`](./modules.md) | Repository layout, dependency graph, packaging metadata, and module map covering all 11 `src/` modules and 11 `tool/` scripts (10 utilities + `dev_checks.py`). |
+| [`modules.md`](./modules.md) | Repository layout, dependency graph, packaging metadata, and module map covering all 12 `src/` modules and 11 `tool/` scripts (10 utilities + `dev_checks.py`). |
 | [`function-reference.md`](./function-reference.md) | Function-by-function technical walkthrough of key classes, algorithms, inputs/outputs, and invariants across `src/` and `tool/`. |
 
 ### QA & Domain Rules
 
 | Document | Description |
 | --- | --- |
-| [`testing.md`](./testing.md) | Test execution inside `.venv`, Ruff/mypy/pre-commit gates, testing patterns (async mocks, synthetic Unity/Lua fixtures), and catalog of all 10 test files (69 tests). |
+| [`testing.md`](./testing.md) | Test execution inside `.venv`, Ruff/mypy/pre-commit gates, testing patterns (async mocks, synthetic Unity/Lua fixtures), and catalog of all 11 test files (100 tests). |
 | [`game-text-integrity.md`](./game-text-integrity.md) | *Legend of Mortal* localization contract: UTF-8/JSON mandates, preserved game markers, wuxia *xưng hô*, anonymous names, and Unity v22 invariants. |
 
 ### Contributors & LLM Agents

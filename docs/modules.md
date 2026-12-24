@@ -22,7 +22,7 @@ lom-vie-translate/
 ├── AGENTS.md                    # Engineering rules and LLM/coding agent entry point
 ├── docs/                        # Structured technical/user documentation + v2 refactor plan
 ├── research/                    # Localization & LLM translation research notes (6 reports + hub)
-├── src/                         # Core application package (11 modules + __init__.py)
+├── src/                         # Core application package (12 modules + __init__.py)
 │   ├── __init__.py
 │   ├── config.py                # Pydantic v2 config models, tomllib loader, route validation/resolution
 │   ├── translator.py            # Async LiteLLM engine, KeyPool rotation, _TierLimiter, retry/fallback loop
@@ -33,6 +33,7 @@ lom-vie-translate/
 │   ├── story_flowchart.py       # Lua story script parser, character catalog, StoryFlowchart & vi_name sync
 │   ├── relationship_matrix.py   # Vietnamese wuxia pronoun (xưng hô) matrix, curated specs & resolver
 │   ├── utils.py                 # Text pre/post-processing, SPECIAL_CHARS, JSON parser, prompt templates
+│   ├── validation.py            # Standalone dual-tier validators, token auto-heal, Vietnamese diagnostics
 │   ├── logger.py                # TranslationLogger singleton, lazy UTF-8 file logging, key masking
 │   └── main.py                  # lom-translate CLI entry point, pre-flight sync, producer-consumer runner
 ├── tool/                        # CLI utilities & developer guardrails (11 scripts + __init__.py)
@@ -48,7 +49,7 @@ lom-vie-translate/
 │   ├── convert_translation_details.py # Migrate legacy dict translation_details.json to list schema
 │   ├── translation_mapper.py    # Diagnostic CLI mapping input entries to raw text & glossary matches
 │   └── dev_checks.py            # Pre-commit/CI guardrails: commit-msg, hygiene, markdown doc-links
-└── tests/                       # Automated pytest + pytest-asyncio test suite (10 test modules)
+└── tests/                       # Automated pytest + pytest-asyncio test suite (11 test modules)
     ├── test_config.py
     ├── test_dev_checks.py
     ├── test_file_processor.py
@@ -58,7 +59,8 @@ lom-vie-translate/
     ├── test_relationship_matrix.py
     ├── test_story_flowchart.py
     ├── test_translator.py
-    └── test_unity_assets.py
+    ├── test_unity_assets.py
+    └── test_validation.py
 ```
 
 *(Runtime/local artifacts such as `.venv/`, `.env`, `config.toml`, `logs/`, `Resource/`, `translated_output/`, `patch_output/`, `testcase/`, and `*.bak` are gitignored.)*
@@ -67,7 +69,7 @@ lom-vie-translate/
 
 ## 2. Core Package (`src/`)
 
-`src/__init__.py` is an empty package marker (0 lines). The 11 implementation modules total **6,428 lines**:
+`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **7,250 lines**:
 
 | Module | Lines | Role | Key Exported Classes / Functions / Constants | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- |
@@ -80,6 +82,7 @@ lom-vie-translate/
 | `src/story_flowchart.py` | ~1,186 | Lua story script state-machine parser, self-contained Unity v22 reader (`resources.assets`, `level0`, `globalgamemanagers.assets`), character catalog, and O(1) context lookup. | `LEAN_CSV_SIG`, `STORY_KEY_PREFIX`, `ANONYMOUS_CHARACTER_NAMES`, `CURATED_CHARACTERS`, `CharacterInfo`, `RelationshipDelta`, `DialogueLineNode`, `ScriptNode`, `LineContext`, `StoryFlowchart`, `normalize_story_key()`, `parse_lua_story_script()`, `extract_story_flowchart_from_mortal_data()`, `resolve_character_vi_name()`, `sync_characters_from_glossary()` | `Mortal_Data/` -> `StoryFlowchart` (`story_flowchart.json`) + `LineContext` queries |
 | `src/relationship_matrix.py` | ~892 | Wuxia Vietnamese pronoun (*xưng hô*) rule engine with 7 archetypes, curated multi-stage character-pair specs, frequency-ranked matrix builder, and glossary sync. | `PronounRule`, `PairRelationship`, `RelationshipMatrix` (`resolve_pair()`), `DEFAULT_ARCHETYPES`, `build_matrix_from_flowchart()`, `sync_matrix_characters()` | `StoryFlowchart` (+ optional glossary) -> `RelationshipMatrix` (`relationship_matrix.json`) + contextual `PronounRule` lookups |
 | `src/utils.py` | ~121 | Markup-preserving text pre/post-processing, dual-schema JSON entry extraction, `SPECIAL_CHARS` list, and Vietnamese localization prompt builders. | `preprocess_text()`, `postprocess_text()`, `parse_json_entries()`, `SPECIAL_CHARS`, `START_PROMPT`, `RULES_PROMPT`, `IMPROVE_RULE_PROMPT`, `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`, `STORY_CONTEXT_PROMPT`, `build_translation_prompt()` | Raw/translated strings & JSON dicts -> normalized strings, `(entries, is_array_format)`, or complete LLM prompt strings |
+| `src/validation.py` | ~822 | Standalone dual-tier game-text validation engine (Stage 1 / M1.1; not yet wired into the translation pipeline) with stacking token/tag validators, benign spacing auto-heal, and Vietnamese corrective diagnostics. | `ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` (`diagnostic_feedback`), `BaseValidator`, `TOKEN_PATTERN`, `RICH_TEXT_SCANNER`, `CJK_EXTENDED_PATTERN`, `REJECTED_PLACEHOLDERS`, `DEFAULT_HARD_VALIDATORS`, `DEFAULT_SOFT_VALIDATORS`, `auto_heal_tokens()`, `extract_all_tokens()`, `OutputExistenceValidator`, `TokenIntegrityValidator`, `RichTextTagIntegrityValidator`, `LingeringCJKValidator`, `VerbatimIdentityValidator`, `GlossaryComplianceValidator`, `LengthRatioValidator`, `validate_translation()`, `soft_validate_translation()` | Marker-space `original_text` + raw candidate + optional glossary pairs -> healed candidate text, hard/soft validity flags, token/tag/CJK/glossary issue lists, and Vietnamese corrective feedback |
 | `src/logger.py` | ~181 | Global `TranslationLogger` singleton with custom `TRANSLATION` (25) level, lazy UTF-8 file logging, noisy third-party logger clamping, `tqdm.write` console output, and API key masking. | `TRANSLATION`, `TranslationLogger`, `logger` (`enable_file_logging()`, `mask_api_key()`, `translation_detail()`, `run_summary()`, `api_call()`, `translation_start()`, `translation_output()`, `concurrent_info()`) | Log events -> console (`tqdm.write`) + lazy `logs/translation_<timestamp>.log` |
 | `src/main.py` | ~635 | Primary `lom-translate` CLI (`translate`, `improve`, `glossary`), argument validation, pre-flight glossary sync, async file producer-consumer runner, and consolidated artifact writer. | `file_producer()`, `file_consumer()`, `build_parser()`, `main_async()`, `main()` | CLI args + `config.toml` + `input_dir/*.json` -> `json/`, `details/translation_details.json`, `pairs/translation_pairs.txt`, `logs/` |
 
@@ -107,7 +110,7 @@ lom-vie-translate/
 
 ## 4. Module Dependency Graph
 
-The graph below reflects actual import relationships across `src/` and `tool/` (dashed arrows indicate lazy or `TYPE_CHECKING`-only imports). Standalone stdlib-only scripts (`create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`, `convert_translation_details.py`, `dev_checks.py`) have no internal project imports.
+The graph below reflects actual import relationships across `src/` and `tool/` (dashed arrows indicate lazy or `TYPE_CHECKING`-only imports). Standalone stdlib-only units (`src/validation.py` and `create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`, `convert_translation_details.py`, `dev_checks.py`) have no internal project imports.
 
 ```mermaid
 flowchart LR
@@ -133,6 +136,7 @@ flowchart LR
         s_ua["src/unity_assets.py"]
         s_ut["src/utils.py"]
         s_lg["src/logger.py"]
+        s_val["src/validation.py<br/>(standalone stdlib-only)"]
     end
 
     s_main --> s_cfg

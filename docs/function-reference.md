@@ -1,6 +1,6 @@
 # Function Reference
 
-This document provides a technical walkthrough of every module, key class, and function across `src/` (11 modules) and `tool/` (11 scripts: 10 user CLI utilities + 1 developer guardrail script) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
+This document provides a technical walkthrough of every module, key class, and function across `src/` (12 modules) and `tool/` (11 scripts: 10 user CLI utilities + 1 developer guardrail script) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
 
 For architectural diagrams and on-disk schemas, see [System Architecture](./architecture.md). For the repository layout and dependency graph, see [Modules & Repository Map](./modules.md).
 
@@ -20,18 +20,19 @@ For architectural diagrams and on-disk schemas, see [System Architecture](./arch
   9. [`src/utils.py`](#9-srcutilspy)
   10. [`src/logger.py`](#10-srcloggerpy)
   11. [`src/main.py`](#11-srcmainpy)
+  12. [`src/validation.py`](#12-srcvalidationpy)
 - [Tooling Scripts (`tool/`)](#tooling-scripts-tool)
-  12. [`tool/unpack_game.py`](#12-toolunpack_gamepy-lom-unpack-game)
-  13. [`tool/patch_game.py`](#13-toolpatch_gamepy-lom-patch-game)
-  14. [`tool/build_story_flowchart.py`](#14-toolbuild_story_flowchartpy-lom-build-flowchart)
-  15. [`tool/build_relationship_matrix.py`](#15-toolbuild_relationship_matrixpy-lom-build-matrix)
-  16. [`tool/improve_glossary.py`](#16-toolimprove_glossarypy-lom-improve-glossary)
-  17. [`tool/create_glossary.py`](#17-toolcreate_glossarypy)
-  18. [`tool/filter_entries_by_category.py`](#18-toolfilter_entries_by_categorypy)
-  19. [`tool/filter_languages.py`](#19-toolfilter_languagespy)
-  20. [`tool/convert_translation_details.py`](#20-toolconvert_translation_detailspy)
-  21. [`tool/translation_mapper.py`](#21-tooltranslation_mapperpy)
-  22. [`tool/dev_checks.py`](#22-tooldev_checkspy)
+  13. [`tool/unpack_game.py`](#13-toolunpack_gamepy-lom-unpack-game)
+  14. [`tool/patch_game.py`](#14-toolpatch_gamepy-lom-patch-game)
+  15. [`tool/build_story_flowchart.py`](#15-toolbuild_story_flowchartpy-lom-build-flowchart)
+  16. [`tool/build_relationship_matrix.py`](#16-toolbuild_relationship_matrixpy-lom-build-matrix)
+  17. [`tool/improve_glossary.py`](#17-toolimprove_glossarypy-lom-improve-glossary)
+  18. [`tool/create_glossary.py`](#18-toolcreate_glossarypy)
+  19. [`tool/filter_entries_by_category.py`](#19-toolfilter_entries_by_categorypy)
+  20. [`tool/filter_languages.py`](#20-toolfilter_languagespy)
+  21. [`tool/convert_translation_details.py`](#21-toolconvert_translation_detailspy)
+  22. [`tool/translation_mapper.py`](#22-tooltranslation_mapperpy)
+  23. [`tool/dev_checks.py`](#23-tooldev_checkspy)
 
 ---
 
@@ -433,9 +434,50 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 
 ---
 
+### 12. `src/validation.py`
+
+Standalone dual-tier game-text validation and auto-healing engine (Stage 1 / M1.1; not yet wired into the translation pipeline). Imports only the Python standard library, reads no files or environment variables, and creates no logs at import time.
+
+#### Data Models & Constants
+- **`ValidationSeverity`**: `StrEnum` with `HARD` / `SOFT`.
+- **`ValidationIssue`**: `severity`, `category`, `message`, optional Vietnamese `diagnostic`, and `details` list.
+- **`ValidationContext`**: `original_text`, `raw_translation` (`str | None`), pre-healed `healed_text`, and normalized `glossary_matches` (`list[tuple[str, str]]`).
+- **`ValidationResult`**: `healed_text`, `is_hard_valid`, `is_soft_valid`, `is_clean`, `issues`, aggregated `missing_tokens`/`extra_tokens`/`corrupted_tags`/`untranslated_cjk`/`missing_glossary`, `has_untranslated_cjk`, `warning_messages`, plus properties `hard_issues`, `soft_issues`, and `diagnostic_feedback` (Vietnamese corrective re-prompt block or `""` when clean).
+- **Patterns & thresholds**: `TOKEN_PATTERN` (ordered alternation matching bracketed double-brace `[{{...}}]`, bracketed params/digits, injected breaks `[|]+`, double-brace and single-brace interpolations, and rich-text tags without collapsing outer tokens into inner `{...}` matches), `RICH_TEXT_SCANNER`, `CJK_EXTENDED_PATTERN` (U+4E00–9FFF, Extension A U+3400–4DBF, Compatibility U+F900–FAFF), heal regexes, `REJECTED_PLACEHOLDERS`, `VOID_RICH_TEXT_TAGS` (`sprite`, `quad`), `LENGTH_RATIO_MIN = 0.3`, `LENGTH_RATIO_MAX = 6.0`, `SHORT_PHRASE_MAX_CHARS = 60`, `DEFAULT_HARD_VALIDATORS` (3 validators), `DEFAULT_SOFT_VALIDATORS` (4 validators), and backward-compatible pattern aliases (`TOKEN_INTERPOLATION`, `TOKEN_INJECTED_BREAKS`, `TOKEN_BRACKETED_PARAMS`, `RICH_TEXT_TAGS`, `CJK_CHAR_PATTERN`, `HEAL_TAG_SPACES`).
+
+#### `auto_heal_tokens(text: str) -> str`
+Normalizes only recognized marker/tag spacing artifacts and leaves plain Vietnamese prose untouched:
+1. `[ || ]`/`[ | | ]` -> `[||]`; `[ | ]` -> `[|]`.
+2. `{ 0 : N0 }` -> `{0:N0}`, `{ title }` -> `{title}`, and inner normalization also handles `{{ ... }}`.
+3. `[ {{ 0 }} ]` -> `[{{0}}]`, `[ {0} ]` -> `[{0}]`, `[ 0 ]` -> `[0]`.
+4. Closing tags `</ color >` -> `</color>`; openings `< color = #FF0000 >` -> `<color=#FF0000>`, `< sprite name = gold >` -> `<sprite name=gold>`, and `< b >` -> `<b>`.
+
+Returns `""` for empty or non-string input; falls back to empty candidate text for validation.
+
+#### `extract_all_tokens(text: str) -> list[str]`
+Returns non-overlapping token matches in source order. `[|]`/`[||]` are first-class tokens so marker-space validation (`\r` -> `[|]`, `\n` -> `[||]`) runs before `postprocess_text()` without false failures.
+
+#### `validate_translation(original_text, raw_translation, glossary_matches=None, *, hard_validators=None, soft_validators=None) -> ValidationResult`
+1. Coerces non-string source/candidate inputs safely, auto-heals the candidate, and normalizes glossary tuples/lists or dicts (`Original`/`Translated`, plus `original`/`orig`/`source`/`name` and `translated`/`trans`/`target`/`translation` aliases).
+2. Runs configured hard then soft validators (defaults or custom sequences) over one `ValidationContext`.
+3. Computes count-aware missing/extra tokens, aggregates per-category details, derives `is_hard_valid`/`is_soft_valid`/`is_clean`, and emits structured `warning_messages`.
+4. `soft_validate_translation(...)` is a backward-compatible alias for `validate_translation(...)`.
+- **Marker-space contract:** Pass preprocessed `original_text`, candidate translation before `postprocess_text()`, and `prompt_data["glossary_matches"]`; post-process `ValidationResult.healed_text` afterward.
+
+#### Built-in Validators
+- **`OutputExistenceValidator`** (HARD): rejects `None`/empty/whitespace and rejected placeholders (`null`, `none`, `nil`, `undefined`, `(null)`, `[empty]`, `todo`, `(trống)`, `n/a`).
+- **`TokenIntegrityValidator`** (HARD): count-aware comparison of all source-vs-candidate tokens; emits separate missing-token and extra-token issues with Vietnamese diagnostics.
+- **`RichTextTagIntegrityValidator`** (HARD): stack-checks nesting and unclosed/unmatched tags, rejects closing tags for void `sprite`/`quad` tags, and diffs attributed opening tags in both directions (missing/altered and unexpected extra attribute tags).
+- **`LingeringCJKValidator`** (SOFT): detects CJK Unified Ideographs, Extension A, and Compatibility Ideographs left in output and reports occurrences/unique chars.
+- **`VerbatimIdentityValidator`** (SOFT): flags stripped candidate identical to stripped source only when the source contains CJK (supports numeric/ASCII identity).
+- **`GlossaryComplianceValidator`** (SOFT): ensures every relevant glossary pair's target appears in output using NFC-normalized, case-folded, whitespace-collapsed matching; accumulates missing `orig=trans` pairs.
+- **`LengthRatioValidator`** (SOFT): strips tokens/tags; for sources `>= 6` chars checks ratio boundaries `[0.3, 6.0]`, and for shorter phrases only rejects outputs over 60 chars.
+
+---
+
 ## Tooling Scripts (`tool/`)
 
-### 12. `tool/unpack_game.py` (`lom-unpack-game`)
+### 13. `tool/unpack_game.py` (`lom-unpack-game`)
 
 - **`build_parser()`**: Flags `-md/--mortal-data-dir` (required), `-od/--output-json-dir` (`Resource/LeanLocalJson`), `-ff/--flowchart-file` (`Resource/story_flowchart.json`), `-rf/--relationship-file` (`Resource/relationship_matrix.json`), `--language` (`ChineseSimplified`), `-gf/--glossary-file`, `--skip-json`, `--skip-flowchart`, `--skip-relationship`.
 - **`main(argv=None) -> dict[str, Any]`**:
@@ -444,7 +486,7 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
   3. Builds and writes `RelationshipMatrix` via `build_matrix_from_flowchart()` (optionally enriched with `load_glossary()`) unless `--skip-relationship` or `--skip-flowchart`.
 - **`main_cli(argv=None)`**: Console script entry point.
 
-### 13. `tool/patch_game.py` (`lom-patch-game`)
+### 14. `tool/patch_game.py` (`lom-patch-game`)
 
 - **`build_parser()`**: Flags `--mode {build,install,restore}` (default `build`), `-md/--mortal-data-dir` (required), `-jd/--json-dir` (`translated_output/json`), `-opd/--output-patch-dir` (`patch_output`), `-pd/--patch-dir`, `--zip`.
 - **`main(argv=None) -> dict[str, Any]`**:
@@ -453,13 +495,13 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
   - `restore`: Calls `restore_backup(mortal_data_dir=mortal_dir)`.
 - **`main_cli(argv=None)`**: Console script entry point.
 
-### 14. `tool/build_story_flowchart.py` (`lom-build-flowchart`)
+### 15. `tool/build_story_flowchart.py` (`lom-build-flowchart`)
 
 - **`build_parser()`**: Flags `-md/--mortal-data-dir` (required), `-o/--output` (`Resource/story_flowchart.json`), `--compact` (minified JSON with `indent=None`).
 - **`main(argv=None) -> StoryFlowchart`**: Calls `extract_story_flowchart_from_mortal_data()`, serializes with `to_json_file()`, and prints script, line, relationship-delta, and ending counts.
 - **`main_cli(argv=None)`**: Console script entry point.
 
-### 15. `tool/build_relationship_matrix.py` (`lom-build-matrix`)
+### 16. `tool/build_relationship_matrix.py` (`lom-build-matrix`)
 
 - **`_load_story_text_lookup(json_dir)`**: Loads `Story/*` Chinese text from `ChineseSimplified` JSONs in `json_dir` for sample dialogue context.
 - **`_extract_json_object(raw_text)`**: Extracts the first flat JSON object (`\{[^{}]*\}`) from an LLM response and parses it via `json.loads()`.
@@ -469,7 +511,7 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - **`main(argv=None) -> RelationshipMatrix`**: Loads `StoryFlowchart`, optionally loads glossary names, calls `build_matrix_from_flowchart()`, optionally runs `asyncio.run(enrich_matrix_with_llm(...))`, and writes `relationship_matrix.json`.
 - **`main_cli(argv=None)`**: Console script entry point.
 
-### 16. `tool/improve_glossary.py` (`lom-improve-glossary`)
+### 17. `tool/improve_glossary.py` (`lom-improve-glossary`)
 
 - **`async improve_glossary_prompts(glossary_file_path, engine, ..., max_concurrent=None) -> list[dict[str, str]]`**:
   - Supports both JSON lists and `parse_json_entries()` dicts; skips entries missing `Original` or `Translated`.
@@ -478,35 +520,35 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
   - Returns records shaped `{"Name", "Original", "RawTranslated", "Translated"}`.
 - **`async main(argv=None)` & `main_cli(argv=None)`**: Validates `-gf/--glossary-file`, loads config/routes, lazily enables file logging, runs `improve_glossary_prompts()`, and writes `<output_dir>/improved_glossary_prompts_<stem>.json` (`indent=4`, `ensure_ascii=False`).
 
-### 17. `tool/create_glossary.py`
+### 18. `tool/create_glossary.py`
 
 - **`text_process(text)`**: Escapes `\n`/`\r` to literal `\\n`/`\\r` and strips whitespace.
 - **`load_entries(json_path)`**: Reads `entries.Array` into `{Name: Text}`.
 - **`create_grossary(original_json_path, translated_json_path, output_json_path, output_txt_path)`** *(note exact function spelling in source)*: Aligns a single original/translated JSON pair into JSON list + `original=translated` TXT.
 - **`create_aggregated_glossary(src_folder, tgt_folder, output_json_path, output_txt_path, skip_keys)`**: Iterates `ChineseSimplified` JSONs in `src_folder`, matches filenames in `tgt_folder`, skips any `Name` containing a token in `skip_keys` (CLI default: `{"Desc", "desc", "intro", "Intro", "Dialog", "dialog", "talking", "Talking"}`), writes aggregated JSON list, and writes deduplicated TXT lines via `dict.fromkeys()`.
 
-### 18. `tool/filter_entries_by_category.py`
+### 19. `tool/filter_entries_by_category.py`
 
 - **`get_entry_categories(entries) -> set`**: Classifies entries into `"Story"` (`"Story/" in name`), `"LegendInfo"` (`"LegendInfo/" in name`), or `"Other"`.
 - **`filter_json_by_entry_category(src_folder, dst_base_folder)`**: Reads `entries.Array` from each JSON in `src_folder` and copies (`shutil.copy2`) the file into `<dst_base_folder>/<category>/` for every matching category (a file containing mixed categories is copied into each matching subfolder).
 
-### 19. `tool/filter_languages.py`
+### 20. `tool/filter_languages.py`
 
 - **`filter_json_by_language(src_folder, dst_base_folder)`**: Parses each `*.json` in `src_folder`, reads `data.get("Language", "Unknown")`, and copies (`shutil.copy2`) the file into `<dst_base_folder>/<language>/`.
 
-### 20. `tool/convert_translation_details.py`
+### 21. `tool/convert_translation_details.py`
 
 - **`convert_old_to_new_format(old_data: dict[str, dict[str, str]]) -> list[dict[str, str]]`**: Converts legacy `{Name: {"original": ..., "final": ..., "raw"?: ...}}` dicts into `[{"Name", "Original", "Translated", "Raw"?}]` lists.
 - **`main()`**: CLI (`--input-file`, `--output-file`) validating input existence and dict structure, then writing UTF-8 JSON (`ensure_ascii=False, indent=2`).
 
-### 21. `tool/translation_mapper.py`
+### 22. `tool/translation_mapper.py`
 
 - **`load_entries(json_path)`**: Loads entries via `parse_json_entries()` (supporting both `entries.Array` and direct `entries` list).
 - **`map_translation_context(json_path, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Maps each entry to `{"original_text", "raw_translated_text", "glossary_matches"}` using `find_original_matches()`.
 - **`map_all_files(input_dir, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Runs `map_translation_context()` across sorted `input_dir/*.json`.
 - **`main(argv=None)`**: CLI (`-c/--config-file`, `--input-dir`, `--glossary-file`). When `--input-dir` is provided without `-c`, skips `load_config()` completely so the tool can run without a `config.toml`; otherwise loads `config.toml` for default `input_dir`, `glossary_dir`, and `glossary_file`. Prints mapped results per file to stdout.
 
-### 22. `tool/dev_checks.py`
+### 23. `tool/dev_checks.py`
 
 - **`validate_commit_message(message: str) -> list[str]`**: Extracts the first non-empty, non-comment line as the subject; accepts Git-generated `Merge ...` / `Revert "..."` subjects; otherwise enforces Conventional Commit format (`feat|fix|docs|refactor|test|chore|perf|style|build` with optional lowercase scope), subject `<= 72` characters, no trailing period, and a lowercase summary after `: `.
 - **`check_staged_paths(paths: list[str]) -> list[str]`**: Rejects staged `.env`, `config.toml`, virtualenv/cache paths (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`), local/generated artifact prefixes (`logs/`, `Resource/`, `testcase/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `patch_output/`, `old_code/`), and `.bak`/`.pyc`/`.pyo` files while allowing templates, source, tests, docs, research, `.github/`, and `.pre-commit-config.yaml`.

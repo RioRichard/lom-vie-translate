@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Standalone Dual-Tier Validation & Auto-Heal Engine (Stage 1 / M1.1)**:
+  - Added [`src/validation.py`](../src/validation.py) with validation data models (`ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult.diagnostic_feedback`), typed `BaseValidator` interfaces, and zero import-time side effects.
+  - Implemented `auto_heal_tokens()` for benign spacing artifacts (`[ || ]`/`[ | ]`, single/double-brace interpolations, `[ {0} ]`/`[ 0 ]`/`[ {{ 0 }} ]`, and rich-text tags) while preserving plain Vietnamese text, plus `extract_all_tokens()` treating `[|]`/`[||]` and full-brace tokens as first-class markers.
+  - Implemented hard validators (`OutputExistenceValidator`, `TokenIntegrityValidator`, `RichTextTagIntegrityValidator`) and soft validators (`LingeringCJKValidator`, `VerbatimIdentityValidator`, `GlossaryComplianceValidator`, `LengthRatioValidator`) orchestrated by `validate_translation()` / `soft_validate_translation()` with structured warnings and Vietnamese corrective feedback.
+  - Added [`tests/test_validation.py`](../tests/test_validation.py) (23 test functions / 31 collected tests), bringing the suite to 100 collected tests across 11 test modules; updated testing, modules, function-reference, and stage-tracker docs.
 - **v2 Refactor Readiness & Developer Guardrails**:
   - Added [`v2-refactor-plan.md`](./v2-refactor-plan.md) turning complementary work from `origin/refactor/v2` (`873aa15`) and research reports into ordered M0–M3 milestones with explicit acceptance criteria; started branch `refactor/v2-next` from `main` (`e04e0f8`).
   - Preserved and registered two December 2026 research reports in [`research/`](../research/README.md): [`address-and-names-cn-en-jp-to-vn.md`](../research/address-and-names-cn-en-jp-to-vn.md) and the English [`update-2026-12-newest-models.md`](../research/update-2026-12-newest-models.md) (companion to the existing Vietnamese `.vi.md` edition).
@@ -24,7 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Updated `.gitignore` to allow `AGENTS.md`, `docs/`, and `research/` while retiring `GEMINI.md`.
 - Applied a repo-wide `ruff format` baseline and excluded `docs/` and `research/` from Ruff formatting so Markdown code fences remain verbatim; added minimal typing annotations in `src/file_processor.py`, `src/main.py`, and `src/story_flowchart.py`.
 - Synced remaining readiness documentation (`docs/troubleshooting.md` resolved pytest-asyncio warning, `docs/agent-workflow.md` boundary/gates/sync matrix) and upgraded [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) into a live cross-session Stage Tracker (Session Progress Board, Stage 0a–9 cards, handoff protocol) linked from [`AGENTS.md`](../AGENTS.md), [`README.md`](../README.md), [`docs/README.md`](./README.md), and [`docs/features.md`](./features.md).
-- Configured pytest `asyncio_default_fixture_loop_scope = "function"` and updated docs/guardrails to require `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` (now 10 test modules / 69 collected tests and 11 `tool/` scripts).
+- Configured pytest `asyncio_default_fixture_loop_scope = "function"` and updated docs/guardrails to require `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` (baseline then 10 test modules / 69 collected tests and 11 `tool/` scripts).
 
 ---
 
