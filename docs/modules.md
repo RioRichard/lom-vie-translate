@@ -28,7 +28,7 @@ lom-vie-translate/
 │   ├── translator.py            # Async LiteLLM engine, KeyPool rotation, _TierLimiter, validation/re-prompt & retry/fallback loop
 │   ├── file_processor.py        # Per-entry & per-file async processor, context-safe cache, validation stats, sliding window
 │   ├── prompt_preparer.py       # Per-file prompt construction, glossary/flowchart/pronoun header assembly
-│   ├── glossary.py              # Sync/async glossary & cache loaders, candidate extraction, 3-way auto-sync
+│   ├── glossary.py              # Sync/async glossary & cache loaders, cached Aho-Corasick matcher, candidate extraction, 3-way auto-sync
 │   ├── unity_assets.py          # Unity 2020.3.49f1 (v22) SerializedFile & LeanLanguageCSV parser/repacker
 │   ├── story_flowchart.py       # Lua story script parser, character catalog, StoryFlowchart & vi_name sync
 │   ├── relationship_matrix.py   # Vietnamese wuxia pronoun (xưng hô) matrix, curated specs & resolver
@@ -69,7 +69,7 @@ lom-vie-translate/
 
 ## 2. Core Package (`src/`)
 
-`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **7,885 lines**:
+`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **7,959 lines**:
 
 | Module | Lines | Role | Key Exported Classes / Functions / Constants | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- |
@@ -77,7 +77,7 @@ lom-vie-translate/
 | `src/translator.py` | ~441 | Multi-provider, multi-tier asynchronous LLM engine built on `litellm.acompletion` with dual-tier validation and bounded corrective re-prompts. | `TranslationResult` (`validation_warnings`, `validation_result`, `validation_retries`, `validation_outcome`), `KeyPool`, `_TierLimiter`, `_validation_error_summary()`, `TranslationEngine` (`translate_text(..., validate_output=True)`) | Prompt/text + `AppConfig` + task/overrides -> `TranslationResult(text, succeeded, route_used, error, validation metadata)` |
 | `src/file_processor.py` | ~588 | Per-entry 3-tier context-safe cache processor and per-file async orchestrator with flowchart script ordering, live sliding dialogue window, and validation context/stats propagation. | `process_entry()`, `process_json_file()`, `_order_script_items()`, `_inject_dialogue_window()`, `_create_translation_tasks()`, `_process_and_store_results()` | Raw JSON file content + `TranslationEngine` + optional glossary/cache/flowchart/matrix -> translated `<file>.json` + updated `all_data_dict`, `translation_pairs`, `run_stats` (incl. `validation_*`) |
 | `src/prompt_preparer.py` | ~271 | Builds per-entry prompt records combining preprocessed Chinese text, matched raw translations, glossary sub-matches, and flowchart/pronoun context headers. | `prepare_prompt_data()`, `_build_story_context()`, `_format_character_label()`, `_format_pronoun_rule()` | Original JSON dict + optional raw JSON text + glossary/flowchart/matrix -> `(prompt_data_list, translated_file_entries)` |
-| `src/glossary.py` | ~1,149 | Sync/async glossary and old-translation cache loaders, structured 4-category candidate extractor, and 3-way wave-ordered glossary auto-sync. | `load_glossary()`, `load_glossary_async()`, `load_old_translations()`, `load_old_translations_async()`, `get_translated_by_name()`, `find_original_matches()`, `extract_game_glossary_candidates()`, `build_glossary_term_prompt()`, `autocheck_and_sync_glossary()` | `ChineseSimplified` JSONs + existing glossary + optional `TranslationEngine`/flowchart/matrix -> `(name_to_translated, original_to_translated, stats)` + synced `glossary.json`/`.txt` & character `vi_name` updates |
+| `src/glossary.py` | ~1,223 | Sync/async glossary and old-translation cache loaders, cached Aho-Corasick matcher (`pyahocorasick`), structured 4-category candidate extractor, and 3-way wave-ordered glossary auto-sync. | `load_glossary()`, `load_glossary_async()`, `load_old_translations()`, `load_old_translations_async()`, `get_translated_by_name()`, `_build_glossary_automaton()`, `_get_glossary_automaton()`, `find_original_matches()`, `extract_game_glossary_candidates()`, `build_glossary_term_prompt()`, `autocheck_and_sync_glossary()` | `ChineseSimplified` JSONs + existing glossary + optional `TranslationEngine`/flowchart/matrix -> `(name_to_translated, original_to_translated, stats)` + synced `glossary.json`/`.txt` & character `vi_name` updates |
 | `src/unity_assets.py` | ~913 | Pure-Python Unity 2020.3.49f1 (`SerializedFile` v22) binary parser, `LeanLanguageCSV` extractor/repacker, patch bundler, installer, and backup restorer. | `LEAN_CSV_SIG`, `SerializedType`, `ObjectInfo`, `SerializedFile`, `LeanLanguageCSVData`, `parse_serialized_file()`, `parse_lean_language_csv()`, `serialize_lean_language_csv()`, `extract_lean_local_jsons()`, `build_patched_assets()`, `install_patch()`, `restore_backup()` | `Mortal_Data/level*` <-> `LeanLocalJson/*.json` <-> patched `Mortal_Data/level*` + scripts/zip/backups |
 | `src/story_flowchart.py` | ~1,186 | Lua story script state-machine parser, self-contained Unity v22 reader (`resources.assets`, `level0`, `globalgamemanagers.assets`), character catalog, and O(1) context lookup. | `LEAN_CSV_SIG`, `STORY_KEY_PREFIX`, `ANONYMOUS_CHARACTER_NAMES`, `CURATED_CHARACTERS`, `CharacterInfo`, `RelationshipDelta`, `DialogueLineNode`, `ScriptNode`, `LineContext`, `StoryFlowchart`, `normalize_story_key()`, `parse_lua_story_script()`, `extract_story_flowchart_from_mortal_data()`, `resolve_character_vi_name()`, `sync_characters_from_glossary()` | `Mortal_Data/` -> `StoryFlowchart` (`story_flowchart.json`) + `LineContext` queries |
 | `src/relationship_matrix.py` | ~892 | Wuxia Vietnamese pronoun (*xưng hô*) rule engine with 7 archetypes, curated multi-stage character-pair specs, frequency-ranked matrix builder, and glossary sync. | `PronounRule`, `PairRelationship`, `RelationshipMatrix` (`resolve_pair()`), `DEFAULT_ARCHETYPES`, `build_matrix_from_flowchart()`, `sync_matrix_characters()` | `StoryFlowchart` (+ optional glossary) -> `RelationshipMatrix` (`relationship_matrix.json`) + contextual `PronounRule` lookups |
@@ -209,7 +209,7 @@ The project is managed strictly with **`uv`** (`uv.lock` committed) and built wi
 | Version | `0.2.0` |
 | Build Backend | `hatchling.build` (`[tool.hatch.build.targets.wheel] packages = ["src", "tool"]`) |
 | Python Constraint | `>=3.11,<3.14` (pinned to `3.12` in `.python-version`) |
-| Runtime Dependencies | `litellm>=1.60.0`, `pydantic>=2.0.0`, `python-dotenv>=1.0.0`, `aiofiles>=24.1.0`, `tqdm>=4.66.0` |
+| Runtime Dependencies | `litellm>=1.60.0`, `pydantic>=2.0.0`, `python-dotenv>=1.0.0`, `aiofiles>=24.1.0`, `tqdm>=4.66.0`, `pyahocorasick>=2.0` |
 | Dev Dependency Group (`dev`) | `pytest>=8.0.0`, `pytest-asyncio>=0.24.0`, `ruff>=0.8.0`, `mypy>=1.10.0`, `pre-commit>=3.7.0`, `types-aiofiles>=25.1.0.20261220`, `types-tqdm>=4.70.0.20261217` |
 | Pytest Config | `testpaths = ["tests"]`, `asyncio_mode = "auto"`, `asyncio_default_fixture_loop_scope = "function"` |
 | Ruff Config | `target-version = "py312"`, `line-length = 100`, `extend-exclude = ["docs", "research"]`, `select = ["E", "F", "I", "UP", "B"]`, `ignore = ["E501"]` |

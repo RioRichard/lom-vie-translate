@@ -234,7 +234,8 @@ Handles glossary/old-cache loading, structured candidate extraction, and the 3-w
 - **`load_glossary()` / `load_glossary_async()`**: Sync and `aiofiles` async wrappers returning `(name_to_translated, original_to_translated)`.
 - **`_extract_old_pairs(original_data, translated_data)`**, **`load_old_translations()` / `load_old_translations_async()`**: Pairs same-named JSON files across `input_dir` and `translated_dir`, aligning entries by `key`/`Name` to return `{original_text: translated_text}`.
 - **`get_translated_by_name(name, name_to_translated)`**: Direct lookup by entry `Name`.
-- **`find_original_matches(text, original_to_translated) -> list[tuple[str, str]]`**: Substring search returning all `(orig, trans)` pairs where `orig in text`, sorted longest `orig` first.
+- **`_GlossaryAutomatonEntry` / `_build_glossary_automaton(entries)` / `_get_glossary_automaton(original_to_translated)`**: Cache up to 8 Aho-Corasick automata (`pyahocorasick`, imported as `ahocorasick`) keyed by glossary dictionary identity and bound to a full `(key, value)` item snapshot. Repeated calls reuse the automaton; any in-place value/key mutation, insertion, deletion, or reordering rebuilds it automatically. Empty keys are skipped and no automaton is built at import time.
+- **`find_original_matches(text, original_to_translated) -> list[tuple[str, str]]`**: Aho-Corasick single-pass substring search returning every `(orig, trans)` pair whose non-empty `orig` appears in `text`, deduplicated across repeated occurrences and sorted longest `orig` first with stable glossary insertion-order ties (exact parity with the prior linear scan, including nested substrings and duplicate translations).
 
 #### Structured Candidate Extraction
 - **`_CANDIDATE_PREFIX_RULES`**: 23 key prefixes mapped to 4 categories:

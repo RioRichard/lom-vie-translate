@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestone 0 (Stages 0a–0b) and Milestone 1 (Stages 1–2) are complete; Stage 3 (`M2.1`) is next. Stages 3–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestone 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), and Stage 3 (`M2.1`) are complete; Stage 4 (`M2.2`) is next. Stages 4–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -31,9 +31,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 0a** (`M0.1`) | M0 Readiness | Baseline branch, research preservation, mypy/format baseline, pre-commit, CI, `tool/dev_checks.py` guardrails | **Done** | `c77b437` | 69 collected (10 test modules) | Completed |
 | **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `d04ae89` | 69 collected (10 test modules) | Completed |
 | **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | **Done** | `6767068` | 100 collected (11 test modules) | Completed |
-| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | **Done** | `HEAD` | 115 collected (11 test modules) | Start **Stage 3 (`M2.1`)** |
-| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | Planned | — | — | Start **Stage 3 (`M2.1`)** |
-| **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Blocked on Stage 0b |
+| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | **Done** | `15244fa` | 115 collected (11 test modules) | Completed |
+| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | **Done** | `HEAD` | 119 collected (11 test modules) | Start **Stage 4 (`M2.2`)** |
+| **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Start **Stage 4 (`M2.2`)** |
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Blocked on Stages 2 & 4 |
 | **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | Planned | — | — | Blocked on Stage 4 |
 | **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Blocked on Stage 0b |
@@ -43,6 +43,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
 >
 > **Stage 2 handoff note:** Validation is now wired into `TranslationEngine.translate_text()` and `process_entry()` with `ValidationConfig` under `[validation]` (defaults: `enabled=true`, `auto_heal=true`, `soft_max_retries=2`, all 7 validator toggles `true`, `length_ratio_min=0.3`, `length_ratio_max=6.0`, `length_ratio_min_chars=6`, `short_phrase_max_chars=60`). Hard failures consume existing route/global attempts with corrective prompts and exhaust to original text (`succeeded=False`, `validation_outcome="hard_failed"`); soft failures re-prompt up to `soft_max_retries` then accept with warnings (`"soft_accepted"`). Auxiliary non-game JSON calls can pass `validate_output=False` (used by relationship enrichment). New `run_stats`/logger fields: `validation_warnings`, `validation_retries`, `validation_failures`. Suite is 115 collected tests (99 test functions across 11 modules); Stage 3 starts from a clean tree.
+>
+> **Stage 3 handoff note:** `find_original_matches()` now uses `pyahocorasick>=2.0` (locked at `2.3.1`) through a bounded 8-entry LRU cache keyed by glossary dictionary identity plus a full `(key, value)` snapshot; in-place value/key changes and reordering rebuild the automaton automatically. Output parity with the old linear implementation is exact, including nested/substring matches (not filtered), duplicate translation values, once-per-term deduplication across repeated occurrences, empty-key skipping, and stable longest-first ordering with insertion-order ties. Importing `src.glossary` constructs no automaton. Suite is 119 collected tests (103 test functions across 11 modules); Stage 4 (`M2.2`) starts from a clean tree.
 
 ---
 
@@ -116,7 +118,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration *(Done — `HEAD`)*
+#### Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration *(Done — `15244fa`)*
 
 **Goal:** Wire Stage 1 validation into the translation pipeline with configurable switches, auto-healing, bounded corrective re-prompts, safe hard-exhaustion fallback, and soft-exhaustion warnings.
 
@@ -151,9 +153,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 2 — Performance & Crash-Safe Persistence *(Planned)*
+### Milestone 2 — Performance & Crash-Safe Persistence *(In Progress — Stage 3 complete; Stage 4 planned)*
 
-#### Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick) *(Planned)*
+#### Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick) *(Done — `HEAD`)*
 
 **Goal:** Replace linear glossary substring scanning in `find_original_matches()` with a cached Aho-Corasick automaton while preserving exact output semantics.
 
@@ -167,18 +169,18 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - Documentation: `docs/modules.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker.
 
 **Implementation checklist:**
-- [ ] Add `pyahocorasick>=2.0` dependency and update lockfile via `uv sync --group dev`.
-- [ ] Build/cache an Aho-Corasick automaton for glossary original -> translated lookup, including automatic invalidation when glossary contents change and no import-time construction.
-- [ ] Preserve longest-match-first ordering, duplicate-term behavior, and exact parity with the current linear implementation for overlapping terms, empty inputs, and large glossaries.
+- [x] Add `pyahocorasick>=2.0` dependency and update lockfile via `uv sync --group dev` (`uv add 'pyahocorasick>=2.0'`; locked at `2.3.1`).
+- [x] Build/cache an Aho-Corasick automaton for glossary original -> translated lookup, including automatic invalidation when glossary contents change and no import-time construction.
+- [x] Preserve longest-match-first ordering, duplicate-term behavior, and exact parity with the current linear implementation for overlapping terms, empty inputs, and large glossaries.
 
 **Acceptance tests & checks:**
-- [ ] Parity tests compare old linear behavior vs Aho-Corasick on overlapping/substring terms, duplicate translations, empty glossary/empty text, and a large synthetic glossary.
-- [ ] Cache invalidation test mutates glossary entries and verifies updated matches are returned.
-- [ ] Importing `src.glossary` remains side-effect free.
-- [ ] Existing glossary auto-check, prompt-preparer, and translation tests remain green.
-- [ ] Docs updated (`modules.md`, `function-reference.md`, `changelog.md`, tracker).
+- [x] Parity tests compare old linear behavior vs Aho-Corasick on overlapping/substring terms, duplicate translations, empty glossary/empty text, and a large synthetic glossary.
+- [x] Cache invalidation test mutates glossary entries and verifies updated matches are returned.
+- [x] Importing `src.glossary` remains side-effect free.
+- [x] Existing glossary auto-check, prompt-preparer, and translation tests remain green.
+- [x] Docs updated (`modules.md`, `function-reference.md`, `features.md`, `testing.md`, `changelog.md`, tracker, README/AGENTS counts).
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** `pyahocorasick>=2.0` is a runtime dependency (`2.3.1` locked). The matcher caches up to 8 automata keyed by glossary dict identity + full item snapshot, rebuilds automatically on any content/order mutation, skips empty keys, deduplicates repeated occurrences, and preserves exact stable longest-first parity with the prior linear implementation. Suite is 119 collected tests across 11 modules; Stage 4 (`M2.2`) starts clean.
 
 ---
 

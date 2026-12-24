@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +17,21 @@ from src.utils import (
     postprocess_text,
     preprocess_text,
 )
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _linear_find_original_matches(
+    text: str,
+    original_to_translated: dict[str, str] | None,
+) -> list[tuple[str, str]]:
+    """Reference implementation retained to check Aho-Corasick parity."""
+    if not text or not original_to_translated:
+        return []
+    matches = [
+        (orig, trans) for orig, trans in original_to_translated.items() if orig and orig in text
+    ]
+    return sorted(matches, key=lambda item: len(item[0]), reverse=True)
 
 
 def test_preprocess_and_postprocess_preserve_markers_and_linebreaks() -> None:
@@ -132,6 +150,150 @@ def test_find_original_matches_longest_first() -> None:
     assert find_original_matches("", glossary) == []
     assert find_original_matches("唐门", None) == []
     assert find_original_matches("唐门", {}) == []
+
+
+def test_find_original_matches_parity_with_linear_reference() -> None:
+    glossary = {
+        "唐": "Đường",
+        "唐门": "Đường Môn",
+        "唐门外姓弟子": "Đệ tử ngoại thất Đường Môn",
+        "门": "Môn",
+        "外姓": "Ngoại thất",
+        "外姓弟子": "Đệ tử ngoại thất",
+        "弟子": "Đệ tử",
+        "师兄": "Sư huynh",
+        "师哥": "Sư huynh",
+        "": "Bỏ qua",
+    }
+    text = "赵活是唐门外姓弟子，唐门师兄与师哥都是外姓弟子。"
+
+    expected = _linear_find_original_matches(text, glossary)
+    assert find_original_matches(text, glossary) == expected
+    # Same-length terms preserve glossary insertion order (stable longest-first sort).
+    assert [term for term, _ in find_original_matches(text, glossary)] == [
+        "唐门外姓弟子",
+        "外姓弟子",
+        "唐门",
+        "外姓",
+        "弟子",
+        "师兄",
+        "师哥",
+        "唐",
+        "门",
+    ]
+
+    for empty_glossary in ({}, {"": "Bỏ qua"}):
+        assert find_original_matches(text, empty_glossary) == _linear_find_original_matches(
+            text, empty_glossary
+        )
+        assert find_original_matches("", empty_glossary) == []
+    assert find_original_matches("完全无关", glossary) == []
+    assert find_original_matches("唐门", {"唐": "Đường", "门": "Môn"}) == [
+        ("唐", "Đường"),
+        ("门", "Môn"),
+    ]
+
+
+def test_find_original_matches_large_glossary_duplicates_and_repeats() -> None:
+    glossary = {f"词{i:04d}": f"Từ {i}" for i in range(1200)}
+    glossary.update(
+        {
+            "唐": "Đường",
+            "唐门": "Đường Môn",
+            "唐门外姓弟子": "Đệ tử ngoại thất Đường Môn",
+            "师兄": "Sư huynh",
+            "师哥": "Sư huynh",
+        }
+    )
+    selected = "".join(f"词{i:04d}" for i in range(0, 1200, 41))
+    text = f"{selected}唐门外姓弟子师兄唐门师哥师兄{selected}"
+
+    expected = _linear_find_original_matches(text, glossary)
+    matches = find_original_matches(text, glossary)
+    assert matches == expected
+    assert matches[0] == ("唐门外姓弟子", "Đệ tử ngoại thất Đường Môn")
+    assert matches.count(("师兄", "Sư huynh")) == 1
+    assert matches.count(("师哥", "Sư huynh")) == 1
+    assert find_original_matches(text, glossary) == expected
+
+
+def test_find_original_matches_cache_reuse_and_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import glossary as glossary_module
+
+    real_automaton_cls = glossary_module.ahocorasick.Automaton
+    build_count = 0
+
+    def counting_automaton(*args: object, **kwargs: object) -> object:
+        nonlocal build_count
+        build_count += 1
+        return real_automaton_cls(*args, **kwargs)
+
+    monkeypatch.setattr(
+        glossary_module,
+        "ahocorasick",
+        SimpleNamespace(Automaton=counting_automaton),
+    )
+
+    glossary = {"唐": "Đường", "唐门": "Đường Môn"}
+    assert find_original_matches("唐门弟子", glossary) == [
+        ("唐门", "Đường Môn"),
+        ("唐", "Đường"),
+    ]
+    assert build_count == 1
+    assert find_original_matches("唐门弟子", glossary) == [
+        ("唐门", "Đường Môn"),
+        ("唐", "Đường"),
+    ]
+    assert build_count == 1
+
+    # In-place value mutation must invalidate the cached automaton.
+    glossary["唐"] = "Đường Mới"
+    assert find_original_matches("唐门弟子", glossary) == [
+        ("唐门", "Đường Môn"),
+        ("唐", "Đường Mới"),
+    ]
+    assert build_count == 2
+
+    # Adding a longer term must rebuild and re-order longest-first.
+    glossary["唐门弟子"] = "Đệ tử Đường Môn"
+    assert find_original_matches("唐门弟子", glossary) == [
+        ("唐门弟子", "Đệ tử Đường Môn"),
+        ("唐门", "Đường Môn"),
+        ("唐", "Đường Mới"),
+    ]
+    assert build_count == 3
+
+    # Removing a term must rebuild without stale matches.
+    del glossary["唐门"]
+    assert find_original_matches("唐门弟子", glossary) == [
+        ("唐门弟子", "Đệ tử Đường Môn"),
+        ("唐", "Đường Mới"),
+    ]
+    assert build_count == 4
+
+
+def test_import_src_glossary_has_zero_side_effects(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("LOM_CONFIG_FILE", None)
+    existing_pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO_ROOT)
+    )
+    code = "import src.glossary as g; print(len(g._AUTOMATON_CACHE))"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert result.stdout.strip() == "0"
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_build_translation_prompt_numbering_and_optional_sections() -> None:

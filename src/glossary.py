@@ -2,9 +2,12 @@ import asyncio
 import json
 import re
 import unicodedata
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import ahocorasick
 import aiofiles
 
 from src.logger import logger
@@ -232,18 +235,89 @@ def get_translated_by_name(name: str, name_to_translated: dict[str, str]) -> str
     return name_to_translated.get(name)
 
 
+_AUTOMATON_CACHE_MAX_ENTRIES = 8
+
+
+@dataclass
+class _GlossaryAutomatonEntry:
+    """Cached Aho-Corasick automaton bound to a glossary dictionary snapshot."""
+
+    source: dict[str, str]
+    snapshot: tuple[tuple[str, str], ...]
+    automaton: Any | None
+
+
+_AUTOMATON_CACHE: OrderedDict[int, _GlossaryAutomatonEntry] = OrderedDict()
+
+
+def _build_glossary_automaton(
+    entries: tuple[tuple[str, str], ...],
+) -> Any | None:
+    """Build an Aho-Corasick automaton while keeping term insertion order."""
+    usable_terms = [
+        (original, translated, order)
+        for order, (original, translated) in enumerate(entries)
+        if original
+    ]
+    if not usable_terms:
+        return None
+
+    automaton = ahocorasick.Automaton()
+    for original, translated, order in usable_terms:
+        automaton.add_word(original, (original, translated, order))
+    automaton.make_automaton()
+    return automaton
+
+
+def _get_glossary_automaton(
+    original_to_translated: dict[str, str],
+) -> _GlossaryAutomatonEntry:
+    """Fetch or build the cached automaton, invalidating on content changes."""
+    cache_key = id(original_to_translated)
+    snapshot = tuple(original_to_translated.items())
+    cached = _AUTOMATON_CACHE.get(cache_key)
+    if (
+        cached is not None
+        and cached.source is original_to_translated
+        and cached.snapshot == snapshot
+    ):
+        _AUTOMATON_CACHE.move_to_end(cache_key)
+        return cached
+
+    entry = _GlossaryAutomatonEntry(
+        source=original_to_translated,
+        snapshot=snapshot,
+        automaton=_build_glossary_automaton(snapshot),
+    )
+    _AUTOMATON_CACHE[cache_key] = entry
+    _AUTOMATON_CACHE.move_to_end(cache_key)
+    while len(_AUTOMATON_CACHE) > _AUTOMATON_CACHE_MAX_ENTRIES:
+        _AUTOMATON_CACHE.popitem(last=False)
+    return entry
+
+
 def find_original_matches(
     text: str,
     original_to_translated: dict[str, str] | None,
 ) -> list[tuple[str, str]]:
-    """Find all glossary terms that appear in the given text (longest matches first)."""
+    """Find all glossary terms appearing in text (longest matches first)."""
     if not text or not original_to_translated:
         return []
 
-    matches = [
-        (orig, trans) for orig, trans in original_to_translated.items() if orig and orig in text
-    ]
-    return sorted(matches, key=lambda item: len(item[0]), reverse=True)
+    entry = _get_glossary_automaton(original_to_translated)
+    if entry.automaton is None:
+        return []
+
+    matched: dict[str, tuple[int, str]] = {}
+    for _, (original, translated, order) in entry.automaton.iter(text):
+        if original not in matched:
+            matched[original] = (order, translated)
+
+    ordered_matches = sorted(
+        matched.items(),
+        key=lambda item: (-len(item[0]), item[1][0]),
+    )
+    return [(original, translated) for original, (_, translated) in ordered_matches]
 
 
 _CANDIDATE_PREFIX_RULES: tuple[tuple[str, str], ...] = (
