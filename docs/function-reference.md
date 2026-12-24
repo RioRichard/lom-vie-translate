@@ -51,7 +51,9 @@ Implements the `Provider -> Tier & Model -> Task` TOML configuration schema via 
 - **`RouteRef`**: `(provider, tier, model)` triplet referencing a provider, tier, and model.
 - **`TaskConfig`**: `primary: RouteRef`, `fallbacks: list[RouteRef]`, `max_global_retries >= 0` (default `3`), optional `temperature` and `max_tokens` overrides.
 - **`RunConfig`**: `mode` (`"translate" | "improve" | "glossary"`), `input_dir` (`"Resource/LeanLocalJson"`), `output_dir` (`"translated_output"`), `glossary_dir` (`"Resource/glossary"`), `auto_sync_glossary` (`True`), `dialogue_window >= 0` (`4`), `max_concurrent_file_opens >= 1` (`100`), plus optional path fields (`raw_dir`, `json_output_dir`, `details_output_dir`, `pairs_output_dir`, `glossary_file`, `old_dir`, `old_file`, `flowchart_file`, `relationship_file`).
+- **`ValidationConfig`**: `enabled` (`True`), `auto_heal` (`True`), `soft_max_retries >= 0` (`2`), hard toggles (`output_existence`, `token_integrity`, `rich_text_tag_integrity`), soft toggles (`lingering_cjk`, `verbatim_identity`, `glossary_compliance`, `length_ratio`), and thresholds (`length_ratio_min` `0.0 < x <= 1.0` default `0.3`, `length_ratio_max >= 1.0` default `6.0`, `length_ratio_min_chars >= 1` default `6`, `short_phrase_max_chars >= 1` default `60`); model validator enforces `length_ratio_min < length_ratio_max`.
 - **`ResolvedRoute`**: Flattened runtime route with all effective values merged; exposes `@property route_label -> "{provider_name}.{tier_name}.{model_name}"`.
+- **`AppConfig`**: Combines `run: RunConfig`, `providers`, `tasks`, and `validation: ValidationConfig` (optional `[validation]` table defaults to `ValidationConfig()`).
 
 #### `parse_api_keys(env_var: str | None) -> list[str]`
 - **Algorithm**: Returns `[]` if `env_var` is falsy or unset; otherwise splits `os.getenv(env_var, "")` on `,`, strips whitespace, and discards empty tokens.
@@ -95,7 +97,7 @@ Implements the `Provider -> Tier & Model -> Task` TOML configuration schema via 
 Multi-provider, multi-tier asynchronous LLM engine powered by `litellm.acompletion`. Sets `litellm.suppress_debug_info = True` at module level.
 
 #### `TranslationResult`
-- Dataclass `(text: str, succeeded: bool, route_used: str | None = None, error: str | None = None)`.
+- Dataclass `(text: str, succeeded: bool, route_used: str | None = None, error: str | None = None, validation_warnings: list[str] = [], validation_result: ValidationResult | None = None, validation_retries: int = 0, validation_outcome: str = "not_run")`.
 
 #### `KeyPool`
 - **Purpose**: Thread-safe universal round-robin API key rotator.
@@ -111,22 +113,31 @@ Multi-provider, multi-tier asynchronous LLM engine powered by `litellm.acompleti
 #### `_sanitize_error(error: Exception, api_key: str | None) -> str`
 - Replaces any verbatim occurrence of `api_key` in `str(error)` with `logger.mask_api_key(api_key)` so secrets never leak to logs or `TranslationResult.error`.
 
+#### `_validation_error_summary(val_result: ValidationResult) -> str`
+- Concise secret-free summary of missing/extra tokens, corrupted tags, or first hard-issue messages for logs and `TranslationResult.error`.
+
 #### `TranslationEngine`
 - **Lazy Tier State**: `_get_key_pool(route)` and `_get_limiter(route)` cache instances by `(route.provider_name, route.tier_name)`, so multiple models on the same provider tier share rotation and rate-limit state.
-- **`async translate_text(text, task_name="translate", name=None, prompt_data=None, override_provider=None, override_tier=None, override_model=None) -> TranslationResult`**:
-  1. **Prompt selection**: Uses `prompt_data["prompt"]` if dict with prompt, else `prompt_data` if non-empty string, else `build_translation_prompt(text)`.
-  2. **Route resolution**: Calls `self.config.resolve_task_routes(...)`. Returns `succeeded=False` if empty.
-  3. **Global cycle loop** (`for global_attempt in range(max_global_retries + 1)`):
+- **`async translate_text(text, task_name="translate", name=None, prompt_data=None, override_provider=None, override_tier=None, override_model=None, validate_output=True) -> TranslationResult`**:
+  1. **Prompt selection**: Uses `prompt_data["prompt"]` if dict with prompt, else `prompt_data` if non-empty string, else `build_translation_prompt(text)`. Extracts marker-space `validation_original` (`prompt_data["original_text"]` or `preprocess_text(text)`), optional `glossary_matches`, and optional `raw_translation` reference.
+  2. **Route resolution**: Calls `self.config.resolve_task_routes(...)`. Returns `succeeded=False` (`validation_outcome="disabled"` or `"not_run"`) if empty.
+  3. **Validation state**: `validation_active = validation_enabled and validate_output` (`enabled` from `[validation]`). Initializes `soft_retries_remaining = max(0, soft_max_retries)`, `validation_retries = 0`, and `current_prompt = prompt`.
+  4. **Global cycle loop** (`for global_attempt in range(max_global_retries + 1)`):
      - Iterates `routes` in order.
      - **Unconfigured route skip**: If `route.requires_api_key and not route.api_keys`, logs a warning and continues without consuming retries.
      - **Per-route attempts**: `attempts = route.max_retries if route.max_retries is not None else max(len(route.api_keys), 1)`.
-     - Rotates key via `pool.next_key()`, builds `litellm.acompletion` kwargs with `num_retries=0` (disabling LiteLLM's internal retries so the engine controls rotation/fallback), merges `api_key`, `api_base`, `extra_headers`, and `extra_params`.
+     - Rotates key via `pool.next_key()`, builds `litellm.acompletion` kwargs with `num_retries=0` (disabling LiteLLM's internal retries so the engine controls rotation/fallback), merges `api_key`, `api_base`, `extra_headers`, and `extra_params`, and sends `current_prompt`.
      - Inside `async with limiter.semaphore:`, calls `await limiter.acquire_slot()`, logs masked API call, and invokes `litellm.acompletion(**kwargs)`.
-     - If `_extract_response_content(response)` is non-empty after `.strip()`, runs `postprocess_text(content)` and returns `TranslationResult(text=translated, succeeded=True, route_used=route.route_label)`.
-     - On empty response or exception, sanitizes error, logs it, and sleeps `route.rate_limit_delay` if more attempts remain on this route.
+     - **Empty response**: logs error and, when `validation_active`, records a hard-failure result/diagnostic, increments `validation_retries`, and builds a corrective `current_prompt` before moving to the next attempt.
+     - **Validation skipped**: if `not validation_active`, runs `postprocess_text(content)` and returns `TranslationResult(..., succeeded=True, validation_outcome="disabled" if not validation_enabled else "not_run")`.
+     - **Validation active**: calls `validate_translation(validation_original, content, glossary_matches=..., validation_config=...)`, post-processes `val_result.healed_text`, and:
+       - Hard failure -> logs concise summary, increments `validation_retries`, replaces `current_prompt` with `build_corrective_prompt(...)`, and breaks to the next bounded attempt.
+       - Clean/soft-valid -> returns `TranslationResult(..., validation_outcome="clean", validation_result=val_result)`.
+       - Soft-only failure -> if `soft_retries_remaining > 0`, decrements the budget, increments `validation_retries`, rebuilds `current_prompt` and re-prompts on the same attempt; otherwise accepts the candidate with `validation_warnings=val_result.warning_messages` and `validation_outcome="soft_accepted"`.
+     - On exception, sanitizes error, logs it, and sleeps `route.rate_limit_delay` if more attempts remain on this route.
      - **Early exit**: If `not attempted_any_route` (every route lacked required API keys), breaks immediately without sleeping.
      - **Global cooldown**: If more global cycles remain, sleeps `routes[0].quota_cooldown` seconds.
-  4. **Exhaustion fallback**: Logs `critical` and returns `TranslationResult(text=text, succeeded=False, error=last_error)`.
+  5. **Exhaustion fallback**: Logs `critical` and returns `TranslationResult(text=text, succeeded=False, error=last_error, validation_warnings=..., validation_result=..., validation_retries=..., validation_outcome="hard_failed"|"disabled"|"not_run")`; hard failures return the original text and are never cached by `process_entry()`.
 
 ---
 
@@ -162,9 +173,11 @@ Orchestrates per-entry caching/translation and per-file concurrent execution wit
     - Non-contextual entries look up `translate_pairs[original_text]`.
     - Hits increment `run_stats["from_pairs"]`.
   - **Tier 3 (Old translation cache)**: Looks up `translation_cache.get(original_text)`; increments `run_stats["from_cache"]`.
-  - **Tier 4 (LLM call)**: Calls `await engine.translate_text(...)`.
-    - **Cache integrity invariant**: If `not result.succeeded`, increments `run_stats["failed"]`, logs warning, and returns `{"Name": name, "Text": result.text}` **without writing to `contextual_pairs` or `translate_pairs`**.
-    - If `result.succeeded`, caches raw unescaped `result.text` in `contextual_pairs` (when contextual) or `translate_pairs` (when non-contextual) and logs `logger.translation_detail(...)`.
+  - **Tier 4 (LLM call)**: Normalizes `engine_prompt_data` (ensuring marker-space `original_text` via `preprocess_text()` and default `glossary_matches=[]` when missing; passes string prompt_data through unchanged) and calls `await engine.translate_text(...)`.
+    - Reads `result.validation_warnings`, `result.validation_retries`, and `result.validation_outcome`; increments `run_stats["validation_retries"]` and, on failed hard validation (`succeeded=False`, `validation_outcome="hard_failed"`), `run_stats["validation_failures"]`.
+    - **Cache integrity invariant**: If `not result.succeeded`, increments `run_stats["failed"]`, logs warning plus any failed-entry validation warnings, and returns `{"Name": name, "Text": result.text}` **without writing to `contextual_pairs` or `translate_pairs`**.
+    - If `result.succeeded` with validation warnings (`validation_warnings` non-empty or `validation_outcome=="soft_accepted"`), increments `run_stats["validation_warnings"]` and logs accepted warnings.
+    - Caches raw unescaped `result.text` in `contextual_pairs` (when contextual) or `translate_pairs` (when non-contextual) and logs `logger.translation_detail(...)`.
 
 #### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ...)`
 - **Algorithm**:
@@ -378,6 +391,9 @@ Shared text normalization, schema parsing, special-token definitions, and LLM pr
   - Composes `START_PROMPT` + `STORY_CONTEXT_PROMPT` + `RULES_PROMPT`.
   - When `raw_translation` is present, appends Rule 9: `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` if `story_context` is non-empty, else `IMPROVE_RULE_PROMPT`.
   - Appends optional sections in order: story context & pronoun rules, matched glossary `- orig=trans` list, `"Văn bản cần được dịch:"`, and optional `"Bản dịch thô để tham khảo:"`.
+- **`_normalize_glossary_pairs(glossary_matches)` & `_normalize_for_match(text)`**: Normalize tuple/list/dict (`Original`/`Translated` plus aliases) glossary pairs and NFC + casefold + whitespace-collapsed matching text for diagnostics.
+- **`format_diagnostic_feedback(val_result, glossary_matches=None, original_text="") -> str`**: Formats hard/soft `ValidationResult` issues into structured Vietnamese corrective blocks (token/tag, output existence, lingering CJK, verbatim, glossary, length ratio, fallback warnings) without secrets; returns `""` for `None`/clean results.
+- **`build_corrective_prompt(original_text, failed_translation, val_result=None, diagnostic_messages=None, glossary_matches=None, raw_translation=None, base_prompt=None) -> str`**: Builds an Anchor-and-Patch corrective re-prompt preserving the base prompt, original text, optional raw reference, glossary table, failed candidate, diagnostic feedback, and explicit correction rules; shows `"(Không có phản hồi / nội dung rỗng)"` for empty candidates.
 
 ---
 
@@ -391,7 +407,7 @@ Singleton logging utility (`logger = TranslationLogger()`) designed for zero imp
 - **`mask_api_key(api_key) -> str`**: Returns `"<none>"` if falsy, `"***"` if `len <= 14`, else `f"{api_key[:6]}...{api_key[-4:]}"`.
 - **Console Methods (`info`, `translation`, `warning`, `error`, `critical`)**: Log to Python's `logging` handlers AND emit to stdout via `tqdm.write(..., nolock=False)` so progress bars are never corrupted (`debug()` writes only to file handlers).
 - **`translation_detail(...)`**: Logs per-entry duration, `Name`, `Original`, optional `Raw Translation` (in `improve` mode), and `Final Output` at `TRANSLATION` level.
-- **`run_summary(...)`**: Computes `new_translations = max(0, total_translations - from_cache - from_glossary - from_reuse_translation - empty_lines - special_chars - failed)` and logs the formatted summary table.
+- **`run_summary(...)`**: Computes `new_translations = max(0, total_translations - from_cache - from_glossary - from_reuse_translation - empty_lines - special_chars - failed)` and logs the formatted summary table including validation counters (`validation_warnings`, `validation_retries`, `validation_failures`, all defaulting to `0`).
 
 ---
 
@@ -430,13 +446,13 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - **Pipeline execution & persistence**:
   - Loads remaining caches concurrently via `asyncio.gather()`.
   - Launches `producer_task` and `consumer_task`, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
-  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), then logs `logger.run_summary(...)`.
+  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), initializes/aggregates `run_stats` keys including `validation_warnings`, `validation_retries`, and `validation_failures`, then logs `logger.run_summary(...)`.
 
 ---
 
 ### 12. `src/validation.py`
 
-Standalone dual-tier game-text validation and auto-healing engine (Stage 1 / M1.1; not yet wired into the translation pipeline). Imports only the Python standard library, reads no files or environment variables, and creates no logs at import time.
+Dual-tier game-text validation and auto-healing engine (Stages 1–2 / M1.1–M1.2), wired into `src/translator.py` and `src/file_processor.py`. Imports only the Python standard library, reads no files or environment variables, and creates no logs at import time.
 
 #### Data Models & Constants
 - **`ValidationSeverity`**: `StrEnum` with `HARD` / `SOFT`.
@@ -457,10 +473,13 @@ Returns `""` for empty or non-string input; falls back to empty candidate text f
 #### `extract_all_tokens(text: str) -> list[str]`
 Returns non-overlapping token matches in source order. `[|]`/`[||]` are first-class tokens so marker-space validation (`\r` -> `[|]`, `\n` -> `[||]`) runs before `postprocess_text()` without false failures.
 
-#### `validate_translation(original_text, raw_translation, glossary_matches=None, *, hard_validators=None, soft_validators=None) -> ValidationResult`
-1. Coerces non-string source/candidate inputs safely, auto-heals the candidate, and normalizes glossary tuples/lists or dicts (`Original`/`Translated`, plus `original`/`orig`/`source`/`name` and `translated`/`trans`/`target`/`translation` aliases).
-2. Runs configured hard then soft validators (defaults or custom sequences) over one `ValidationContext`.
-3. Computes count-aware missing/extra tokens, aggregates per-category details, derives `is_hard_valid`/`is_soft_valid`/`is_clean`, and emits structured `warning_messages`.
+#### `build_validators_from_config(validation_config=None) -> tuple[list[BaseValidator], list[BaseValidator]]`
+Builds the enabled hard and soft validator sequences from a `ValidationConfig`-like object (duck-typed to keep `src.validation` import-independent), honoring per-validator toggles and injecting `LengthRatioValidator(min_ratio, max_ratio, min_chars, short_phrase_max_chars)` thresholds.
+
+#### `validate_translation(original_text, raw_translation, glossary_matches=None, *, hard_validators=None, soft_validators=None, auto_heal=None, validation_config=None) -> ValidationResult`
+1. Coerces non-string source/candidate inputs safely, auto-heals the candidate when `auto_heal` is `True` (explicit override, else `validation_config.auto_heal`, else `True`), and normalizes glossary tuples/lists or dicts (`Original`/`Translated`, plus `original`/`orig`/`source`/`name` and `translated`/`trans`/`target`/`translation` aliases).
+2. Runs configured hard then soft validators (from `validation_config` via `build_validators_from_config()`, defaults, or custom `hard_validators`/`soft_validators` overrides) over one `ValidationContext`.
+3. Computes count-aware missing/extra tokens when token integrity is enabled, aggregates per-category details, derives `is_hard_valid`/`is_soft_valid`/`is_clean`, and emits structured `warning_messages`.
 4. `soft_validate_translation(...)` is a backward-compatible alias for `validate_translation(...)`.
 - **Marker-space contract:** Pass preprocessed `original_text`, candidate translation before `postprocess_text()`, and `prompt_data["glossary_matches"]`; post-process `ValidationResult.healed_text` afterward.
 
@@ -471,7 +490,7 @@ Returns non-overlapping token matches in source order. `[|]`/`[||]` are first-cl
 - **`LingeringCJKValidator`** (SOFT): detects CJK Unified Ideographs, Extension A, and Compatibility Ideographs left in output and reports occurrences/unique chars.
 - **`VerbatimIdentityValidator`** (SOFT): flags stripped candidate identical to stripped source only when the source contains CJK (supports numeric/ASCII identity).
 - **`GlossaryComplianceValidator`** (SOFT): ensures every relevant glossary pair's target appears in output using NFC-normalized, case-folded, whitespace-collapsed matching; accumulates missing `orig=trans` pairs.
-- **`LengthRatioValidator`** (SOFT): strips tokens/tags; for sources `>= 6` chars checks ratio boundaries `[0.3, 6.0]`, and for shorter phrases only rejects outputs over 60 chars.
+- **`LengthRatioValidator`** (SOFT, configurable `min_ratio`, `max_ratio`, `min_chars`, `short_phrase_max_chars`): strips tokens/tags; for sources `>= min_chars` checks ratio boundaries `[min_ratio, max_ratio]` (defaults `[0.3, 6.0]`), and for shorter phrases only rejects outputs over `short_phrase_max_chars` (default `60`).
 
 ---
 
@@ -507,7 +526,7 @@ Returns non-overlapping token matches in source order. `[|]`/`[||]` are first-cl
 - **`_extract_json_object(raw_text)`**: Extracts the first flat JSON object (`\{[^{}]*\}`) from an LLM response and parses it via `json.loads()`.
 - **`async enrich_matrix_with_llm(matrix, flowchart, engine, max_pairs=20, story_texts=None, ...)`**:
   - Uses task `analyze_relationships` if defined in `config.toml`, falling back to `translate`.
-  - Collects up to 3 sample dialogue snippets per pair and refines the top `max_pairs` interacting pairs (`interaction_count > 0`), updating `pair.default` and `pair.stages["default"]` only when `result.succeeded` and both `self_pronoun` and `target_pronoun` are non-empty.
+  - Collects up to 3 sample dialogue snippets per pair and refines the top `max_pairs` interacting pairs (`interaction_count > 0`), calling `engine.translate_text(..., validate_output=False)` so JSON payloads bypass game-text token/length validation, and updating `pair.default` and `pair.stages["default"]` only when `result.succeeded` and both `self_pronoun` and `target_pronoun` are non-empty.
 - **`main(argv=None) -> RelationshipMatrix`**: Loads `StoryFlowchart`, optionally loads glossary names, calls `build_matrix_from_flowchart()`, optionally runs `asyncio.run(enrich_matrix_with_llm(...))`, and writes `relationship_matrix.json`.
 - **`main_cli(argv=None)`**: Console script entry point.
 

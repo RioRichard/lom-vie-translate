@@ -62,7 +62,7 @@ OPENROUTER_PAID_API_KEYS=
 
 ## `config.toml` Architecture (`Provider -> Tier & Model -> Task`)
 
-`config.toml` has three top-level sections: `[run]`, `[providers.*]`, and `[tasks.*]`.
+`config.toml` has four top-level sections: `[run]`, `[validation]`, `[providers.*]`, and `[tasks.*]`.
 
 ### 1. `[run]` (`RunConfig`)
 
@@ -142,6 +142,35 @@ Maps logical tasks (`translate`, `improve`, `improve_glossary`, or custom tasks 
 | `max_tokens` | `int \| None` | `None` | `>= 1` when set | Optional task-level `max_tokens` override (takes precedence over `model.max_tokens`). |
 
 Each `RouteRef` contains `{ provider = "...", tier = "...", model = "..." }`.
+
+---
+
+### 4. `[validation]` (`ValidationConfig`)
+
+Controls dual-tier validation, benign token auto-healing, and bounded corrective re-prompts inside `TranslationEngine.translate_text()` (`src/translator.py`). The table is optional; omitted fields fall back to these defaults:
+
+| Field | Type | Default | Constraint | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | `bool` | `true` | — | Master switch for validation during translation. When `false`, outputs skip validation (`validation_outcome="disabled"`). |
+| `auto_heal` | `bool` | `true` | — | Normalize benign LLM spacing around markers/tokens/tags (`auto_heal_tokens()`) before validation and post-processing. |
+| `soft_max_retries` | `int` | `2` | `>= 0` | Maximum corrective re-prompts for soft-only issues before accepting the candidate with warnings (`"soft_accepted"`). |
+| `output_existence` | `bool` | `true` | — | Hard validator: reject empty/whitespace/placeholder responses. |
+| `token_integrity` | `bool` | `true` | — | Hard validator: preserve all source tokens/markers (`[|]`, `[||]`, `{...}`, `{{...}}`, `[{...}]`, tags). |
+| `rich_text_tag_integrity` | `bool` | `true` | — | Hard validator: balanced/well-formed Unity rich-text tags and attributes. |
+| `lingering_cjk` | `bool` | `true` | — | Soft validator: detect untranslated CJK characters left in output. |
+| `verbatim_identity` | `bool` | `true` | — | Soft validator: detect Chinese source echoed verbatim. |
+| `glossary_compliance` | `bool` | `true` | — | Soft validator: verify matched glossary target terms appear in output. |
+| `length_ratio` | `bool` | `true` | — | Soft validator: detect extreme source/target length-ratio anomalies. |
+| `length_ratio_min` | `float` | `0.3` | `0.0 < x <= 1.0`, `< length_ratio_max` | Minimum target/source character ratio for sources at least `length_ratio_min_chars`. |
+| `length_ratio_max` | `float` | `6.0` | `>= 1.0`, `> length_ratio_min` | Maximum target/source character ratio. |
+| `length_ratio_min_chars` | `int` | `6` | `>= 1` | Minimum source length before ratio bounds apply. |
+| `short_phrase_max_chars` | `int` | `60` | `>= 1` | Maximum output length allowed for short source phrases below `length_ratio_min_chars`. |
+
+**Runtime semantics:**
+- Validation runs in **marker space** on `original_text` (`\r` -> `[|]`, `\n` -> `[||]`) and the raw candidate **before** `postprocess_text()`; the healed candidate from `ValidationResult.healed_text` is then post-processed for output.
+- **Hard failure** appends concise Vietnamese corrective feedback (`build_corrective_prompt()`) to the next bounded route/global attempt. If attempts exhaust, the original text is returned with `TranslationResult.succeeded=False` (`validation_outcome="hard_failed"`) so failed outputs are never cached.
+- **Soft failure** re-prompts up to `soft_max_retries` on the same attempt; after exhaustion the candidate is accepted with structured warnings (`validation_outcome="soft_accepted"`).
+- **Auxiliary non-game-text calls** can pass `translate_text(..., validate_output=False)` to skip game-text validation (for example `tool/build_relationship_matrix.py` JSON enrichment, which records `validation_outcome="not_run"`).
 
 ---
 

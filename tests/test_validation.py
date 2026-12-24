@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from src.utils import preprocess_text
+from src.config import ValidationConfig
+from src.utils import (
+    build_corrective_prompt,
+    format_diagnostic_feedback,
+    preprocess_text,
+)
 from src.validation import (
     ValidationResult,
     auto_heal_tokens,
@@ -362,3 +367,115 @@ def test_import_src_validation_has_zero_side_effects(tmp_path: Path) -> None:
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert result.stdout.strip() == "3"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_validate_translation_auto_heal_flag_and_config_toggle() -> None:
+    orig = preprocess_text("你好\n世界")
+    raw = "Xin chào [ | | ] thế giới"
+
+    healed = validate_translation(orig, raw)
+    assert healed.is_clean is True
+    assert healed.healed_text == "Xin chào [||] thế giới"
+
+    not_healed = validate_translation(orig, raw, auto_heal=False)
+    assert not_healed.is_hard_valid is False
+    assert "[||]" in not_healed.missing_tokens
+
+    via_config = validate_translation(
+        orig,
+        raw,
+        validation_config=ValidationConfig(auto_heal=False),
+    )
+    assert via_config.is_hard_valid is False
+
+    override = validate_translation(
+        orig,
+        raw,
+        auto_heal=True,
+        validation_config=ValidationConfig(auto_heal=False),
+    )
+    assert override.is_clean is True
+
+
+def test_validation_config_validator_toggles_and_thresholds() -> None:
+    orig = "测试[|]文本"
+    raw = "Bản dịch thiếu mã"
+    default_res = validate_translation(orig, raw)
+    assert default_res.is_hard_valid is False
+
+    toggled = validate_translation(
+        orig,
+        raw,
+        validation_config=ValidationConfig(token_integrity=False),
+    )
+    assert toggled.is_hard_valid is True
+    assert toggled.is_clean is True
+    assert toggled.missing_tokens == []
+
+    lingering_disabled = validate_translation(
+        "你好世界",
+        "Xin chào 世界",
+        validation_config=ValidationConfig(lingering_cjk=False),
+    )
+    assert lingering_disabled.is_clean is True
+    assert lingering_disabled.has_untranslated_cjk is False
+
+    custom = ValidationConfig(
+        length_ratio_min=0.5,
+        length_ratio_max=2.0,
+        length_ratio_min_chars=4,
+        short_phrase_max_chars=10,
+    )
+    too_short = validate_translation("abcd", "a", validation_config=custom)
+    assert too_short.is_soft_valid is False
+    assert any(issue.category == "length_ratio" for issue in too_short.issues)
+
+    too_long = validate_translation("abcd", "a" * 9, validation_config=custom)
+    assert too_long.is_soft_valid is False
+    assert any(issue.category == "length_ratio" for issue in too_long.issues)
+
+    # Default min_chars=6 intentionally ignores this short 4-char source.
+    assert validate_translation("abcd", "a").is_clean is True
+
+
+def test_diagnostic_feedback_and_corrective_prompt_helpers() -> None:
+    orig = "你好{title}"
+    bad = "Xin chào"
+    glossary = [("你好", "Xin chào")]
+    res = validate_translation(orig, bad, glossary_matches=glossary)
+
+    feedback = format_diagnostic_feedback(
+        res,
+        glossary_matches=glossary,
+        original_text=orig,
+    )
+    assert "❌ [LỖI KÝ HIỆU HỆ THỐNG]" in feedback
+    assert "{title}" in feedback
+
+    prompt = build_corrective_prompt(
+        original_text=orig,
+        failed_translation=bad,
+        val_result=res,
+        base_prompt="BASE_PROMPT",
+        glossary_matches=glossary,
+        raw_translation="Bản dịch thô",
+    )
+    assert "BASE_PROMPT" in prompt
+    assert "--- BẢN DỊCH HIỆN TẠI CỦA BẠN (CẦN SỬA) ---\nXin chào" in prompt
+    assert "--- DANH SÁCH LỖI CẦN SỬA ---" in prompt
+    assert "[LƯU Ý LỖI BẢN DỊCH TRƯỚC VÀ YÊU CẦU SỬA ĐỔI]:" in prompt
+    assert "--- HƯỚNG DẪN ĐIỀU CHỈNH (ANCHOR-AND-PATCH) ---" in prompt
+    assert "你好 => Xin chào" in prompt
+    assert "Bản dịch thô" in prompt
+
+    empty_res = validate_translation("你好", "")
+    empty_prompt = build_corrective_prompt(
+        original_text="你好",
+        failed_translation="",
+        val_result=empty_res,
+    )
+    assert "(Không có phản hồi / nội dung rỗng)" in empty_prompt
+    assert "LỖI NỘI DUNG TRỐNG" in empty_prompt
+
+    assert format_diagnostic_feedback(None) == ""
+    assert format_diagnostic_feedback(ValidationResult(healed_text="ổn định")) == ""

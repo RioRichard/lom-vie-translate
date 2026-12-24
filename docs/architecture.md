@@ -83,7 +83,7 @@ flowchart TD
     CtxCache["Story-contextual entry:\ncontextual_pairs['Name::Original']"]
     SharedCache["Non-contextual entry:\ntranslate_pairs[original_text]"]
     Tier3["Tier 3: Old translations cache (--old-dir / --old-file)"]
-    Tier4["Tier 4: TranslationEngine.translate_text()\nCache ONLY when result.succeeded == True"]
+    Tier4["Tier 4: TranslationEngine.translate_text()\nAuto-heal + dual-tier validation\nBounded corrective re-prompts\nCache ONLY when result.succeeded == True"]
 
     Outputs["Persist Outputs (UTF-8, ensure_ascii=False)\n- json_output_dir/{file}.json\n- details_output_dir/translation_details.json\n- pairs_output_dir/translation_pairs.txt\n- logs/translation_{timestamp}.log"]
 
@@ -117,6 +117,7 @@ flowchart TD
   - Final output arrays are reassembled by original index (`translations[idx]`), guaranteeing the output JSON preserves exact input entry order and schema (`entries.Array` vs direct `entries` list).
 - **Context-Safe In-Run Caching**: Identical Chinese lines spoken by different characters (for example `"是！"` or `"好"`) require different Vietnamese pronouns (*xưng hô*). Any entry carrying a `story_context_header` uses a per-file `contextual_pairs` dictionary keyed by `"{Name}::{original_text}"` instead of the run-wide `translation_pairs` dictionary keyed by bare `original_text`, preventing cross-speaker pronoun leakage while still preserving cross-file deduplication for UI/item/skill strings.
 - **Cache Integrity on Failure**: Both `process_entry` and `run_script_group` refuse to cache failed LLM calls (`result.succeeded == False` or `failed_after > failed_before`). Failed lines fall back to their original Chinese text in the output JSON, increment `run_stats["failed"]`, and never poison `translation_pairs`, `contextual_pairs`, or the sliding dialogue window `translated_by_key`.
+- **Dual-Tier Validation & Corrective Re-Prompts**: `TranslationEngine.translate_text()` passes marker-space `original_text` and candidate text through `validate_translation()` before `postprocess_text()`. Auto-healed candidates that fail a hard validator append Vietnamese diagnostic feedback (`build_corrective_prompt()`) to the next bounded route/global attempt; exhausted hard failures return the original text with `succeeded=False` (`validation_outcome="hard_failed"`). Soft-only failures re-prompt up to `soft_max_retries` on the same attempt, then accept the candidate with warnings (`"soft_accepted"`). Auxiliary non-game calls pass `validate_output=False`.
 - **Context-Aware Improve Rule**: When `build_translation_prompt` receives both `raw_translation` and a non-empty `story_context`, it swaps `IMPROVE_RULE_PROMPT` for `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`, instructing the model to prioritize the flowchart scene and Relationship Matrix *xưng hô* rules over the raw translation.
 
 ---
@@ -140,8 +141,8 @@ flowchart TD
     Limit["async with limiter.semaphore:\n  await limiter.acquire_slot()"]
     Invoke["await litellm.acompletion(..., num_retries=0)"]
     Extract{"_extract_response_content(response)\nnon-empty?"}
-    Success["postprocess_text(content)\nReturn TranslationResult(succeeded=True, route_used=route_label)"]
-    Error["Sanitize API key from error (_sanitize_error)\nLog error; sleep rate_limit_delay if attempts remain"]
+    Success["Validate + auto-heal candidate (marker space)\nClean or soft-accepted?\n-> postprocess_text(content)\nReturn TranslationResult(succeeded=True, validation_outcome=...)"]
+    Error["Sanitize API key from error (_sanitize_error)\nHard validation failure -> append corrective prompt\nSoft failure -> re-prompt up to soft_max_retries\nLog error; sleep rate_limit_delay if attempts remain"]
 
     AnyAttempt{"attempted_any_route?"}
     CooldownCheck{"global_attempt < max_global_retries?"}
@@ -167,6 +168,7 @@ flowchart TD
 - **Per-`(provider, tier)` Shared State**: `_key_pools` and `_limiters` are keyed by `(route.provider_name, route.tier_name)`. Multiple models sharing the same provider tier (for example `gemini.free.gemma-4-26b` and `gemini.free.gemma-3-27b`) automatically share the same `KeyPool` rotation cursor and `_TierLimiter` quota gate.
 - **`_TierLimiter` Monotonic Pacing**: Inside `acquire_slot()`, an `asyncio.Lock` compares `self._next_allowed - time.monotonic()`. If positive, it awaits only the remaining delta and advances `_next_allowed = now + rate_limit_delay`; it never sleeps a negative duration.
 - **Credential Hygiene**: `logger.api_call()` masks keys via `TranslationLogger.mask_api_key()` (`***` for length `<= 14`, otherwise `first6...last4`), and `_sanitize_error()` replaces any occurrence of the raw `api_key` inside exception strings before logging or returning `TranslationResult.error`.
+- **Validation Loop States**: `validate_output=True` gates validation with `[validation].enabled`; `auto_heal` controls marker/tag spacing normalization before validators run. Clean candidates finish as `validation_outcome="clean"`; soft-only failures decrement the global `soft_max_retries` budget and re-prompt on the same attempt until clean or accepted as `"soft_accepted"`; hard failures (`output_existence`, `token_integrity`, `rich_text_tag_integrity`, or empty responses) consume the existing per-route attempt/fallback/global-retry budget with an updated corrective prompt and exhaust as `"hard_failed"`. `TranslationResult` carries `validation_warnings`, `validation_result`, `validation_retries`, and `validation_outcome`, while `process_entry()` aggregates `validation_warnings`, `validation_retries`, and `validation_failures` into `run_stats` and logs accepted warnings without caching failed results.
 
 ---
 

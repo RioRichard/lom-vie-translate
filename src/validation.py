@@ -1,8 +1,9 @@
 """Dual-tier validation and auto-healing for translated Legend of Mortal text.
 
-This module is standalone (Stage 1 / M1.1) and has no import-time side effects:
-it never reads environment variables, opens files, or configures logging. Stage 2
-(M1.2) wires these validators into the translation engine and file processor.
+This module stays free of import-time side effects: it never reads environment
+variables, opens files, or configures logging. Stage 2 (M1.2) wires these
+validators into `src/translator.py` and `src/file_processor.py` through
+`ValidationConfig` (`[validation]` in `config.toml`).
 """
 
 from __future__ import annotations
@@ -607,6 +608,19 @@ class GlossaryComplianceValidator(BaseValidator):
 class LengthRatioValidator(BaseValidator):
     """Soft validator detecting extreme truncation or hallucinated bloat."""
 
+    def __init__(
+        self,
+        *,
+        min_ratio: float = LENGTH_RATIO_MIN,
+        max_ratio: float = LENGTH_RATIO_MAX,
+        min_chars: int = 6,
+        short_phrase_max_chars: int = SHORT_PHRASE_MAX_CHARS,
+    ) -> None:
+        self.min_ratio = min_ratio
+        self.max_ratio = max_ratio
+        self.min_chars = min_chars
+        self.short_phrase_max_chars = short_phrase_max_chars
+
     @property
     def severity(self) -> ValidationSeverity:
         return ValidationSeverity.SOFT
@@ -624,14 +638,17 @@ class LengthRatioValidator(BaseValidator):
         if len_orig == 0:
             return []
 
-        if len_orig >= 6:
+        if len_orig >= self.min_chars:
             ratio = len_trans / len_orig
-            if ratio < LENGTH_RATIO_MIN:
+            if ratio < self.min_ratio:
                 return [
                     ValidationIssue(
                         severity=self.severity,
                         category=self.category,
-                        message=f"Translation is unusually short (ratio {ratio:.2f} < 0.3)",
+                        message=(
+                            f"Translation is unusually short "
+                            f"(ratio {ratio:.2f} < {self.min_ratio:.2f})"
+                        ),
                         diagnostic=(
                             "⚠️ [CẢNH BÁO ĐỘ DÀI QUÁ NGẮN]: Bản dịch quá ngắn bất thường so "
                             f"với câu gốc (gốc: {len_orig} ký tự, dịch: {len_trans} ký tự). "
@@ -644,12 +661,15 @@ class LengthRatioValidator(BaseValidator):
                         ],
                     )
                 ]
-            if ratio > LENGTH_RATIO_MAX:
+            if ratio > self.max_ratio:
                 return [
                     ValidationIssue(
                         severity=self.severity,
                         category=self.category,
-                        message=f"Translation is unusually long (ratio {ratio:.2f} > 6.0)",
+                        message=(
+                            f"Translation is unusually long "
+                            f"(ratio {ratio:.2f} > {self.max_ratio:.2f})"
+                        ),
                         diagnostic=(
                             "⚠️ [CẢNH BÁO ĐỘ DÀI QUÁ DÀI]: Bản dịch quá dài bất thường so "
                             f"với câu gốc (gốc: {len_orig} ký tự, dịch: {len_trans} ký tự). "
@@ -663,12 +683,15 @@ class LengthRatioValidator(BaseValidator):
                         ],
                     )
                 ]
-        elif len_trans > SHORT_PHRASE_MAX_CHARS:
+        elif len_trans > self.short_phrase_max_chars:
             return [
                 ValidationIssue(
                     severity=self.severity,
                     category=self.category,
-                    message=f"Short phrase translation bloated ({len_trans} chars > 60)",
+                    message=(
+                        f"Short phrase translation bloated "
+                        f"({len_trans} chars > {self.short_phrase_max_chars})"
+                    ),
                     diagnostic=(
                         "⚠️ [CẢNH BÁO ĐỘ DÀI]: Câu gốc rất ngắn nhưng bản dịch lại quá dài "
                         f"({len_trans} ký tự). Vui lòng dịch súc tích đúng với câu gốc, "
@@ -714,6 +737,52 @@ def _normalize_glossary_matches(
     return normalized
 
 
+def build_validators_from_config(
+    validation_config: Any | None = None,
+) -> tuple[list[BaseValidator], list[BaseValidator]]:
+    """Instantiate enabled validator sequences from a ValidationConfig-like object.
+
+    Accepts any object exposing the `ValidationConfig` attribute names (duck
+    typed to keep `src.validation` import-free from project modules). Missing
+    attributes fall back to the Stage 1 defaults.
+    """
+    cfg = validation_config
+
+    def flag(name: str) -> bool:
+        return bool(getattr(cfg, name, True))
+
+    def value(name: str, default: Any) -> Any:
+        attr = getattr(cfg, name, default)
+        return default if attr is None else attr
+
+    hard: list[BaseValidator] = []
+    if flag("output_existence"):
+        hard.append(OutputExistenceValidator())
+    if flag("token_integrity"):
+        hard.append(TokenIntegrityValidator())
+    if flag("rich_text_tag_integrity"):
+        hard.append(RichTextTagIntegrityValidator())
+
+    soft: list[BaseValidator] = []
+    if flag("lingering_cjk"):
+        soft.append(LingeringCJKValidator())
+    if flag("verbatim_identity"):
+        soft.append(VerbatimIdentityValidator())
+    if flag("glossary_compliance"):
+        soft.append(GlossaryComplianceValidator())
+    if flag("length_ratio"):
+        soft.append(
+            LengthRatioValidator(
+                min_ratio=float(value("length_ratio_min", LENGTH_RATIO_MIN)),
+                max_ratio=float(value("length_ratio_max", LENGTH_RATIO_MAX)),
+                min_chars=int(value("length_ratio_min_chars", 6)),
+                short_phrase_max_chars=int(value("short_phrase_max_chars", SHORT_PHRASE_MAX_CHARS)),
+            )
+        )
+
+    return hard, soft
+
+
 def validate_translation(
     original_text: str,
     raw_translation: str | None,
@@ -721,6 +790,8 @@ def validate_translation(
     *,
     hard_validators: Sequence[BaseValidator] | None = None,
     soft_validators: Sequence[BaseValidator] | None = None,
+    auto_heal: bool | None = None,
+    validation_config: Any | None = None,
 ) -> ValidationResult:
     """Auto-heal a candidate translation and run dual-tier validation.
 
@@ -731,6 +802,10 @@ def validate_translation(
             `Original`/`translated` style keys.
         hard_validators: Optional override sequence for hard-tier validators.
         soft_validators: Optional override sequence for soft-tier validators.
+        auto_heal: Override auto-healing; defaults to config `auto_heal` or `True`.
+        validation_config: Optional `ValidationConfig`-like object used for
+            validator toggles/thresholds and auto-heal when explicit overrides
+            are not supplied.
 
     Returns:
         `ValidationResult` containing healed text, severity flags, structured
@@ -738,7 +813,10 @@ def validate_translation(
     """
     original = original_text if isinstance(original_text, str) else ""
     raw = raw_translation if isinstance(raw_translation, str) else ""
-    healed = auto_heal_tokens(raw)
+
+    if auto_heal is None:
+        auto_heal = bool(getattr(validation_config, "auto_heal", True))
+    healed = auto_heal_tokens(raw) if auto_heal else raw
     normalized_glossary = _normalize_glossary_matches(glossary_matches)
 
     context = ValidationContext(
@@ -748,14 +826,29 @@ def validate_translation(
         glossary_matches=normalized_glossary,
     )
 
-    hard_list = DEFAULT_HARD_VALIDATORS if hard_validators is None else hard_validators
-    soft_list = DEFAULT_SOFT_VALIDATORS if soft_validators is None else soft_validators
+    if validation_config is not None:
+        configured_hard, configured_soft = build_validators_from_config(validation_config)
+        hard_list: Sequence[BaseValidator] = (
+            configured_hard if hard_validators is None else hard_validators
+        )
+        soft_list: Sequence[BaseValidator] = (
+            configured_soft if soft_validators is None else soft_validators
+        )
+    else:
+        hard_list = DEFAULT_HARD_VALIDATORS if hard_validators is None else hard_validators
+        soft_list = DEFAULT_SOFT_VALIDATORS if soft_validators is None else soft_validators
 
     all_issues: list[ValidationIssue] = []
     for validator in (*hard_list, *soft_list):
         all_issues.extend(validator.validate(context))
 
-    _, missing_tokens, extra_tokens = _diff_token_counts(original, healed)
+    token_integrity_enabled = any(
+        getattr(validator, "category", "") == "token_integrity" for validator in hard_list
+    )
+    if token_integrity_enabled:
+        _, missing_tokens, extra_tokens = _diff_token_counts(original, healed)
+    else:
+        missing_tokens, extra_tokens = [], []
 
     corrupted_tags: list[str] = []
     untranslated_cjk: list[str] = []

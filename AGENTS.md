@@ -6,11 +6,11 @@ This file is the fast-start operational guide for AI and coding agents working i
 
 - **Project:** `lom-vie-translate` **v0.2.0** — async **Chinese (Simplified)** (`ChineseSimplified`) → **Vietnamese** localization toolkit for ***Legend of Mortal***.
 - **Active refactor branch:** `refactor/v2-next` (created from `main` `e04e0f8`).
-- **Live v2 stage tracker:** Milestone 0 (Stages 0a–0b) and Stage 1 (`M1.1`) are complete; check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) first and start the first non-`Done` stage (next: **Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration**).
+- **Live v2 stage tracker:** Milestone 0 (Stages 0a–0b) and Milestone 1 (Stages 1–2) are complete; check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) first and start the first non-`Done` stage (next: **Stage 3 (`M2.1`) — Fast Glossary Matching (Aho-Corasick)**).
 - **Stack:** Python **3.12** (`>=3.11,<3.14`), managed strictly with **`uv`** + `pyproject.toml` (`hatchling`, `uv.lock`) into `.venv`.
 - **Core dependencies:** `litellm`, `pydantic` v2, `python-dotenv`, `aiofiles`, `tqdm`; dev tools: `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `pre-commit` (plus `types-aiofiles`, `types-tqdm`).
 - **Console scripts (`.venv/bin/`):** `lom-translate`, `lom-improve-glossary`, `lom-unpack-game`, `lom-patch-game`, `lom-build-flowchart`, `lom-build-matrix`.
-- **Current verification baseline:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (11 test files, 100 tests), and `.venv/bin/pre-commit run --all-files` all exit `0`.
+- **Current verification baseline:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (11 test files, 115 tests), and `.venv/bin/pre-commit run --all-files` all exit `0`.
 
 ## Repository Map at a Glance
 
@@ -19,7 +19,7 @@ This file is the fast-start operational guide for AI and coding agents working i
 ├── AGENTS.md                       # AI/coding agent entry point (this file)
 ├── pyproject.toml / uv.lock        # uv + hatchling packaging, scripts, ruff, mypy, pytest config
 ├── .env.template                   # Template for provider/tier API keys & optional LOM_CONFIG_FILE
-├── config.toml.template            # Template for [run], [providers.*], and [tasks.*] routing
+├── config.toml.template            # Template for [run], [validation], [providers.*], and [tasks.*] routing
 ├── .pre-commit-config.yaml         # Local Ruff/mypy/pytest/doc-link/hygiene/commit-msg hooks
 ├── .github/workflows/ci.yml        # CI quality gates (format, lint, mypy, pytest)
 ├── docs/                           # Authoritative docs of implemented system + v2 refactor plan
@@ -28,7 +28,7 @@ This file is the fast-start operational guide for AI and coding agents working i
 │                                   #   glossary, unity_assets, story_flowchart, relationship_matrix,
 │                                   #   utils, logger, main, validation)
 ├── tool/                           # 10 CLI utilities + dev_checks.py developer guardrails
-└── tests/                          # 11 pytest / pytest-asyncio test modules (100 tests)
+└── tests/                          # 11 pytest / pytest-asyncio test modules (115 tests)
 ```
 
 ## Strict Boundary: `docs/` vs. `research/`

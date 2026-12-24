@@ -10,9 +10,10 @@ from src.config import (
     RouteRef,
     TaskConfig,
     TierConfig,
+    ValidationConfig,
 )
 from src.translator import TranslationEngine
-from src.utils import build_translation_prompt
+from src.utils import build_translation_prompt, preprocess_text
 
 
 def _make_response(content: str | None) -> SimpleNamespace:
@@ -29,6 +30,7 @@ def _build_engine_config(
     gemini_max_retries: int | None = None,
     gemini_cooldown: float = 12.0,
     openrouter_cooldown: float = 15.0,
+    validation: ValidationConfig | None = None,
 ) -> AppConfig:
     return AppConfig(
         providers={
@@ -95,6 +97,7 @@ def _build_engine_config(
                 max_global_retries=max_global_retries,
             ),
         },
+        validation=validation if validation is not None else ValidationConfig(),
     )
 
 
@@ -350,3 +353,235 @@ async def test_prompt_data_dict_string_default_and_num_retries_zero(
         {"role": "user", "content": build_translation_prompt("原文3")}
     ]
     assert mock_completion.call_args.kwargs["num_retries"] == 0
+
+
+async def test_hard_validation_failure_reprompts_with_feedback_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=2,
+        max_global_retries=0,
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        side_effect=[
+            _make_response("Xin chào"),  # Missing required {title} token
+            _make_response("Xin chào{title}"),
+        ]
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    result = await engine.translate_text("你好{title}", task_name="translate")
+
+    assert result.succeeded is True
+    assert result.text == "Xin chào{title}"
+    assert result.validation_outcome == "clean"
+    assert result.validation_retries == 1
+    assert result.validation_warnings == []
+    assert result.validation_result is not None
+    assert result.validation_result.is_clean is True
+    assert mock_completion.await_count == 2
+
+    first_prompt = mock_completion.call_args_list[0].kwargs["messages"][0]["content"]
+    second_prompt = mock_completion.call_args_list[1].kwargs["messages"][0]["content"]
+    assert "[LƯU Ý LỖI BẢN DỊCH TRƯỚC VÀ YÊU CẦU SỬA ĐỔI]:" not in first_prompt
+    assert "[LƯU Ý LỖI BẢN DỊCH TRƯỚC VÀ YÊU CẦU SỬA ĐỔI]:" in second_prompt
+    assert first_prompt in second_prompt
+    assert "{title}" in second_prompt
+
+
+async def test_hard_validation_exhaustion_returns_original_failed_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=2,
+        max_global_retries=0,
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        return_value=_make_response("Xin chào"),  # Always misses {title}
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    original = "你好{title}"
+    result = await engine.translate_text(original, task_name="translate")
+
+    assert result.succeeded is False
+    assert result.text == original
+    assert result.route_used is None
+    assert result.validation_outcome == "hard_failed"
+    assert result.validation_retries == 2
+    assert result.error is not None
+    assert "hard validation failed" in result.error
+    assert result.validation_result is not None
+    assert result.validation_result.is_hard_valid is False
+    assert mock_completion.await_count == 2
+
+
+async def test_soft_validation_reprompts_then_accepts_with_warnings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+        validation=ValidationConfig(soft_max_retries=2),
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        side_effect=[
+            _make_response("Xin chào 世界"),
+            _make_response("Xin chào 世界"),
+            _make_response("Xin chào 世界"),
+        ]
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    result = await engine.translate_text("你好世界", task_name="translate")
+
+    assert result.succeeded is True
+    assert result.text == "Xin chào 世界"
+    assert result.validation_outcome == "soft_accepted"
+    assert result.validation_retries == 2
+    assert result.validation_warnings
+    assert any("untranslated Chinese characters" in w for w in result.validation_warnings)
+    assert mock_completion.await_count == 3
+    second_prompt = mock_completion.call_args_list[1].kwargs["messages"][0]["content"]
+    assert "[LƯU Ý LỖI BẢN DỊCH TRƯỚC VÀ YÊU CẦU SỬA ĐỔI]:" in second_prompt
+
+
+async def test_soft_validation_retry_can_converge_to_clean_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+        validation=ValidationConfig(soft_max_retries=2),
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        side_effect=[
+            _make_response("Xin chào 世界"),
+            _make_response("Xin chào thế giới"),
+        ]
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    result = await engine.translate_text("你好世界", task_name="translate")
+
+    assert result.succeeded is True
+    assert result.text == "Xin chào thế giới"
+    assert result.validation_outcome == "clean"
+    assert result.validation_retries == 1
+    assert result.validation_warnings == []
+    assert mock_completion.await_count == 2
+
+
+async def test_disabled_validation_and_auxiliary_opt_out_skip_validators(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    disabled_cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        validation=ValidationConfig(enabled=False),
+    )
+    disabled_engine = TranslationEngine(disabled_cfg)
+
+    mock_disabled = AsyncMock(return_value=_make_response("Xin chào"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_disabled)
+
+    disabled_result = await disabled_engine.translate_text("你好{title}", task_name="translate")
+    assert disabled_result.succeeded is True
+    assert disabled_result.text == "Xin chào"
+    assert disabled_result.validation_outcome == "disabled"
+    assert disabled_result.validation_retries == 0
+    assert mock_disabled.await_count == 1
+
+    enabled_cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+    )
+    enabled_engine = TranslationEngine(enabled_cfg)
+    mock_aux = AsyncMock(return_value=_make_response('{"self_pronoun": "đệ"}'))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_aux)
+
+    aux_result = await enabled_engine.translate_text(
+        "player->npc_elder",
+        task_name="translate",
+        prompt_data={"prompt": "Return JSON"},
+        validate_output=False,
+    )
+    assert aux_result.succeeded is True
+    assert aux_result.text == '{"self_pronoun": "đệ"}'
+    assert aux_result.validation_outcome == "not_run"
+    assert aux_result.validation_retries == 0
+    assert mock_aux.await_count == 1
+
+
+async def test_auto_heal_integration_heals_spacing_and_preserves_markers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        return_value=_make_response("Xin chào { 0 : N0 } [ | | ] thế giới"),
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    original = "你好{0:N0}\n世界"
+    result = await engine.translate_text(original, task_name="translate")
+
+    assert result.succeeded is True
+    assert result.validation_outcome == "clean"
+    assert result.validation_retries == 0
+    assert result.validation_result is not None
+    assert result.validation_result.healed_text == "Xin chào {0:N0} [||] thế giới"
+    assert result.text == "Xin chào {0:N0} \n thế giới"
+    assert mock_completion.await_count == 1
+    # Source markers are validated in marker space (newline encoded as [||]).
+    assert preprocess_text(original) == "你好{0:N0}[||]世界"
+
+
+async def test_auto_heal_disabled_fails_spaced_marker_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+        validation=ValidationConfig(auto_heal=False),
+    )
+    engine = TranslationEngine(cfg)
+
+    mock_completion = AsyncMock(
+        return_value=_make_response("Xin chào { 0 : N0 } [ | | ] thế giới"),
+    )
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    result = await engine.translate_text("你好{0:N0}\n世界", task_name="translate")
+
+    assert result.succeeded is False
+    assert result.validation_outcome == "hard_failed"
+    assert result.validation_retries == 1
+    assert result.validation_result is not None
+    assert result.validation_result.is_hard_valid is False
+    assert mock_completion.await_count == 1

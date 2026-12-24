@@ -552,6 +552,9 @@ async def main_async(argv: list[str] | None = None) -> None:
         "empty": 0,
         "from_pairs": 0,
         "failed": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
     }
     file_paths = sorted(json_dir.glob("*.json"))
     total_files = len(file_paths)
@@ -620,6 +623,9 @@ async def main_async(argv: list[str] | None = None) -> None:
         empty_lines=run_stats["empty"],
         special_chars=run_stats["special_chars"],
         failed=run_stats["failed"],
+        validation_warnings=run_stats["validation_warnings"],
+        validation_retries=run_stats["validation_retries"],
+        validation_failures=run_stats["validation_failures"],
     )
     logger.info("Results saved to:")
     logger.info(f"  - Individual JSON files: {json_output_dir}")

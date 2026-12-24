@@ -115,6 +115,7 @@ async def enrich_matrix_with_llm(
             override_provider=override_provider,
             override_tier=override_tier,
             override_model=override_model,
+            validate_output=False,
         )
         if not result.succeeded:
             continue

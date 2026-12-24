@@ -16,7 +16,7 @@ lom-vie-translate/
 ├── .pre-commit-config.yaml      # Local hooks: Ruff, mypy, pytest, doc links, hygiene, commit-msg
 ├── .github/workflows/ci.yml     # CI quality gates: format, lint, mypy, pytest
 ├── .env.template                # Template for provider/tier API keys & optional LOM_CONFIG_FILE
-├── config.toml.template         # Template for [run], [providers.*], and [tasks.*] routing
+├── config.toml.template         # Template for [run], [validation], [providers.*], and [tasks.*] routing
 ├── .gitignore                   # Ignores .venv, .env, config.toml, logs/, outputs, Resource/, *.bak
 ├── README.md                    # Project landing page and quickstart
 ├── AGENTS.md                    # Engineering rules and LLM/coding agent entry point
@@ -24,16 +24,16 @@ lom-vie-translate/
 ├── research/                    # Localization & LLM translation research notes (6 reports + hub)
 ├── src/                         # Core application package (12 modules + __init__.py)
 │   ├── __init__.py
-│   ├── config.py                # Pydantic v2 config models, tomllib loader, route validation/resolution
-│   ├── translator.py            # Async LiteLLM engine, KeyPool rotation, _TierLimiter, retry/fallback loop
-│   ├── file_processor.py        # Per-entry & per-file async processor, context-safe cache, sliding window
+│   ├── config.py                # Pydantic v2 config models (incl. ValidationConfig), tomllib loader, route validation/resolution
+│   ├── translator.py            # Async LiteLLM engine, KeyPool rotation, _TierLimiter, validation/re-prompt & retry/fallback loop
+│   ├── file_processor.py        # Per-entry & per-file async processor, context-safe cache, validation stats, sliding window
 │   ├── prompt_preparer.py       # Per-file prompt construction, glossary/flowchart/pronoun header assembly
 │   ├── glossary.py              # Sync/async glossary & cache loaders, candidate extraction, 3-way auto-sync
 │   ├── unity_assets.py          # Unity 2020.3.49f1 (v22) SerializedFile & LeanLanguageCSV parser/repacker
 │   ├── story_flowchart.py       # Lua story script parser, character catalog, StoryFlowchart & vi_name sync
 │   ├── relationship_matrix.py   # Vietnamese wuxia pronoun (xưng hô) matrix, curated specs & resolver
-│   ├── utils.py                 # Text pre/post-processing, SPECIAL_CHARS, JSON parser, prompt templates
-│   ├── validation.py            # Standalone dual-tier validators, token auto-heal, Vietnamese diagnostics
+│   ├── utils.py                 # Text pre/post-processing, SPECIAL_CHARS, JSON parser, prompt & corrective re-prompt builders
+│   ├── validation.py            # Dual-tier validators, token auto-heal, Vietnamese diagnostics (wired into translator/file processor)
 │   ├── logger.py                # TranslationLogger singleton, lazy UTF-8 file logging, key masking
 │   └── main.py                  # lom-translate CLI entry point, pre-flight sync, producer-consumer runner
 ├── tool/                        # CLI utilities & developer guardrails (11 scripts + __init__.py)
@@ -69,35 +69,35 @@ lom-vie-translate/
 
 ## 2. Core Package (`src/`)
 
-`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **7,250 lines**:
+`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **7,885 lines**:
 
 | Module | Lines | Role | Key Exported Classes / Functions / Constants | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- |
-| `src/config.py` | ~275 | Zero-side-effect Pydantic v2 TOML configuration schema, route validation, API key parsing, and CLI override resolution. | `VALID_MODES`, `DEFAULT_CONFIG_FILENAME`, `TierConfig`, `ModelConfig`, `ProviderConfig`, `RouteRef`, `TaskConfig`, `RunConfig`, `ResolvedRoute`, `AppConfig`, `parse_api_keys()`, `load_config()` | `config.toml` + `.env` -> validated `AppConfig` & ordered `list[ResolvedRoute]` |
-| `src/translator.py` | ~253 | Multi-provider, multi-tier asynchronous LLM engine built on `litellm.acompletion`. | `TranslationResult`, `KeyPool`, `_TierLimiter`, `TranslationEngine` (`translate_text()`) | Prompt/text + `AppConfig` + task/overrides -> `TranslationResult(text, succeeded, route_used, error)` |
-| `src/file_processor.py` | ~552 | Per-entry 3-tier context-safe cache processor and per-file async orchestrator with flowchart script ordering and live sliding dialogue window. | `process_entry()`, `process_json_file()`, `_order_script_items()`, `_inject_dialogue_window()`, `_create_translation_tasks()`, `_process_and_store_results()` | Raw JSON file content + `TranslationEngine` + optional glossary/cache/flowchart/matrix -> translated `<file>.json` + updated `all_data_dict`, `translation_pairs`, `run_stats` |
+| `src/config.py` | ~308 | Zero-side-effect Pydantic v2 TOML configuration schema (incl. `[validation]`), route validation, API key parsing, and CLI override resolution. | `VALID_MODES`, `DEFAULT_CONFIG_FILENAME`, `TierConfig`, `ModelConfig`, `ProviderConfig`, `RouteRef`, `TaskConfig`, `RunConfig`, `ValidationConfig`, `ResolvedRoute`, `AppConfig`, `parse_api_keys()`, `load_config()` | `config.toml` + `.env` -> validated `AppConfig` & ordered `list[ResolvedRoute]` |
+| `src/translator.py` | ~441 | Multi-provider, multi-tier asynchronous LLM engine built on `litellm.acompletion` with dual-tier validation and bounded corrective re-prompts. | `TranslationResult` (`validation_warnings`, `validation_result`, `validation_retries`, `validation_outcome`), `KeyPool`, `_TierLimiter`, `_validation_error_summary()`, `TranslationEngine` (`translate_text(..., validate_output=True)`) | Prompt/text + `AppConfig` + task/overrides -> `TranslationResult(text, succeeded, route_used, error, validation metadata)` |
+| `src/file_processor.py` | ~588 | Per-entry 3-tier context-safe cache processor and per-file async orchestrator with flowchart script ordering, live sliding dialogue window, and validation context/stats propagation. | `process_entry()`, `process_json_file()`, `_order_script_items()`, `_inject_dialogue_window()`, `_create_translation_tasks()`, `_process_and_store_results()` | Raw JSON file content + `TranslationEngine` + optional glossary/cache/flowchart/matrix -> translated `<file>.json` + updated `all_data_dict`, `translation_pairs`, `run_stats` (incl. `validation_*`) |
 | `src/prompt_preparer.py` | ~271 | Builds per-entry prompt records combining preprocessed Chinese text, matched raw translations, glossary sub-matches, and flowchart/pronoun context headers. | `prepare_prompt_data()`, `_build_story_context()`, `_format_character_label()`, `_format_pronoun_rule()` | Original JSON dict + optional raw JSON text + glossary/flowchart/matrix -> `(prompt_data_list, translated_file_entries)` |
 | `src/glossary.py` | ~1,149 | Sync/async glossary and old-translation cache loaders, structured 4-category candidate extractor, and 3-way wave-ordered glossary auto-sync. | `load_glossary()`, `load_glossary_async()`, `load_old_translations()`, `load_old_translations_async()`, `get_translated_by_name()`, `find_original_matches()`, `extract_game_glossary_candidates()`, `build_glossary_term_prompt()`, `autocheck_and_sync_glossary()` | `ChineseSimplified` JSONs + existing glossary + optional `TranslationEngine`/flowchart/matrix -> `(name_to_translated, original_to_translated, stats)` + synced `glossary.json`/`.txt` & character `vi_name` updates |
 | `src/unity_assets.py` | ~913 | Pure-Python Unity 2020.3.49f1 (`SerializedFile` v22) binary parser, `LeanLanguageCSV` extractor/repacker, patch bundler, installer, and backup restorer. | `LEAN_CSV_SIG`, `SerializedType`, `ObjectInfo`, `SerializedFile`, `LeanLanguageCSVData`, `parse_serialized_file()`, `parse_lean_language_csv()`, `serialize_lean_language_csv()`, `extract_lean_local_jsons()`, `build_patched_assets()`, `install_patch()`, `restore_backup()` | `Mortal_Data/level*` <-> `LeanLocalJson/*.json` <-> patched `Mortal_Data/level*` + scripts/zip/backups |
 | `src/story_flowchart.py` | ~1,186 | Lua story script state-machine parser, self-contained Unity v22 reader (`resources.assets`, `level0`, `globalgamemanagers.assets`), character catalog, and O(1) context lookup. | `LEAN_CSV_SIG`, `STORY_KEY_PREFIX`, `ANONYMOUS_CHARACTER_NAMES`, `CURATED_CHARACTERS`, `CharacterInfo`, `RelationshipDelta`, `DialogueLineNode`, `ScriptNode`, `LineContext`, `StoryFlowchart`, `normalize_story_key()`, `parse_lua_story_script()`, `extract_story_flowchart_from_mortal_data()`, `resolve_character_vi_name()`, `sync_characters_from_glossary()` | `Mortal_Data/` -> `StoryFlowchart` (`story_flowchart.json`) + `LineContext` queries |
 | `src/relationship_matrix.py` | ~892 | Wuxia Vietnamese pronoun (*xưng hô*) rule engine with 7 archetypes, curated multi-stage character-pair specs, frequency-ranked matrix builder, and glossary sync. | `PronounRule`, `PairRelationship`, `RelationshipMatrix` (`resolve_pair()`), `DEFAULT_ARCHETYPES`, `build_matrix_from_flowchart()`, `sync_matrix_characters()` | `StoryFlowchart` (+ optional glossary) -> `RelationshipMatrix` (`relationship_matrix.json`) + contextual `PronounRule` lookups |
-| `src/utils.py` | ~121 | Markup-preserving text pre/post-processing, dual-schema JSON entry extraction, `SPECIAL_CHARS` list, and Vietnamese localization prompt builders. | `preprocess_text()`, `postprocess_text()`, `parse_json_entries()`, `SPECIAL_CHARS`, `START_PROMPT`, `RULES_PROMPT`, `IMPROVE_RULE_PROMPT`, `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`, `STORY_CONTEXT_PROMPT`, `build_translation_prompt()` | Raw/translated strings & JSON dicts -> normalized strings, `(entries, is_array_format)`, or complete LLM prompt strings |
-| `src/validation.py` | ~822 | Standalone dual-tier game-text validation engine (Stage 1 / M1.1; not yet wired into the translation pipeline) with stacking token/tag validators, benign spacing auto-heal, and Vietnamese corrective diagnostics. | `ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` (`diagnostic_feedback`), `BaseValidator`, `TOKEN_PATTERN`, `RICH_TEXT_SCANNER`, `CJK_EXTENDED_PATTERN`, `REJECTED_PLACEHOLDERS`, `DEFAULT_HARD_VALIDATORS`, `DEFAULT_SOFT_VALIDATORS`, `auto_heal_tokens()`, `extract_all_tokens()`, `OutputExistenceValidator`, `TokenIntegrityValidator`, `RichTextTagIntegrityValidator`, `LingeringCJKValidator`, `VerbatimIdentityValidator`, `GlossaryComplianceValidator`, `LengthRatioValidator`, `validate_translation()`, `soft_validate_translation()` | Marker-space `original_text` + raw candidate + optional glossary pairs -> healed candidate text, hard/soft validity flags, token/tag/CJK/glossary issue lists, and Vietnamese corrective feedback |
-| `src/logger.py` | ~181 | Global `TranslationLogger` singleton with custom `TRANSLATION` (25) level, lazy UTF-8 file logging, noisy third-party logger clamping, `tqdm.write` console output, and API key masking. | `TRANSLATION`, `TranslationLogger`, `logger` (`enable_file_logging()`, `mask_api_key()`, `translation_detail()`, `run_summary()`, `api_call()`, `translation_start()`, `translation_output()`, `concurrent_info()`) | Log events -> console (`tqdm.write`) + lazy `logs/translation_<timestamp>.log` |
-| `src/main.py` | ~635 | Primary `lom-translate` CLI (`translate`, `improve`, `glossary`), argument validation, pre-flight glossary sync, async file producer-consumer runner, and consolidated artifact writer. | `file_producer()`, `file_consumer()`, `build_parser()`, `main_async()`, `main()` | CLI args + `config.toml` + `input_dir/*.json` -> `json/`, `details/translation_details.json`, `pairs/translation_pairs.txt`, `logs/` |
+| `src/utils.py` | ~394 | Markup-preserving text pre/post-processing, dual-schema JSON entry extraction, `SPECIAL_CHARS` list, Vietnamese prompt builders, diagnostic feedback formatter, and Anchor-and-Patch corrective prompt builder. | `preprocess_text()`, `postprocess_text()`, `parse_json_entries()`, `SPECIAL_CHARS`, `START_PROMPT`, `RULES_PROMPT`, `IMPROVE_RULE_PROMPT`, `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`, `STORY_CONTEXT_PROMPT`, `build_translation_prompt()`, `format_diagnostic_feedback()`, `build_corrective_prompt()` | Raw/translated strings, validation results & JSON dicts -> normalized strings, `(entries, is_array_format)`, complete LLM prompts, or corrective re-prompts |
+| `src/validation.py` | ~915 | Dual-tier game-text validation engine (Stages 1–2 / M1.1–M1.2) with stacking token/tag validators, benign spacing auto-heal, configurable validator construction, and Vietnamese corrective diagnostics. | `ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` (`diagnostic_feedback`), `BaseValidator`, `TOKEN_PATTERN`, `RICH_TEXT_SCANNER`, `CJK_EXTENDED_PATTERN`, `REJECTED_PLACEHOLDERS`, `DEFAULT_HARD_VALIDATORS`, `DEFAULT_SOFT_VALIDATORS`, `auto_heal_tokens()`, `extract_all_tokens()`, `OutputExistenceValidator`, `TokenIntegrityValidator`, `RichTextTagIntegrityValidator`, `LingeringCJKValidator`, `VerbatimIdentityValidator`, `GlossaryComplianceValidator`, `LengthRatioValidator`, `build_validators_from_config()`, `validate_translation()`, `soft_validate_translation()` | Marker-space `original_text` + raw candidate + optional glossary pairs / `ValidationConfig` -> healed candidate text, hard/soft validity flags, token/tag/CJK/glossary issue lists, and Vietnamese corrective feedback |
+| `src/logger.py` | ~187 | Global `TranslationLogger` singleton with custom `TRANSLATION` (25) level, lazy UTF-8 file logging, noisy third-party logger clamping, `tqdm.write` console output, API key masking, and validation summary counters. | `TRANSLATION`, `TranslationLogger`, `logger` (`enable_file_logging()`, `mask_api_key()`, `translation_detail()`, `run_summary()`, `api_call()`, `translation_start()`, `translation_output()`, `concurrent_info()`) | Log events -> console (`tqdm.write`) + lazy `logs/translation_<timestamp>.log` |
+| `src/main.py` | ~641 | Primary `lom-translate` CLI (`translate`, `improve`, `glossary`), argument validation, pre-flight glossary sync, async file producer-consumer runner, consolidated artifact writer, and validation run stats. | `file_producer()`, `file_consumer()`, `build_parser()`, `main_async()`, `main()` | CLI args + `config.toml` + `input_dir/*.json` -> `json/`, `details/translation_details.json`, `pairs/translation_pairs.txt`, `logs/` |
 
 ---
 
 ## 3. Tooling Package (`tool/`)
 
-`tool/__init__.py` is an empty package marker (0 lines). The 11 scripts (10 user CLI utilities + 1 developer guardrail script) total **1,388 lines**:
+`tool/__init__.py` is an empty package marker (0 lines). The 11 scripts (10 user CLI utilities + 1 developer guardrail script) total **1,389 lines**:
 
 | Script | Lines | Console Script / Invocation | Role | Key Functions | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- | --- |
 | `tool/unpack_game.py` | ~125 | `lom-unpack-game` (`python -m tool.unpack_game`) | One-command Zero-UABEA extractor for localization JSONs, `story_flowchart.json`, and `relationship_matrix.json`. | `build_parser()`, `main()`, `main_cli()` | `Mortal_Data/` -> `Resource/LeanLocalJson/*.json`, `Resource/story_flowchart.json`, `Resource/relationship_matrix.json` |
 | `tool/patch_game.py` | ~120 | `lom-patch-game` (`python -m tool.patch_game`) | Zero-UABEA Unity asset patcher supporting `build`, `install`, and `restore` modes. | `build_parser()`, `main()`, `main_cli()` | `Mortal_Data/` + `translated_output/json/` -> `patch_output/` (+ `.zip`) or patched `Mortal_Data/` (with `.bak`) |
 | `tool/build_story_flowchart.py` | ~63 | `lom-build-flowchart` (`python -m tool.build_story_flowchart`) | Standalone CLI wrapper around `extract_story_flowchart_from_mortal_data()` with optional `--compact` output. | `build_parser()`, `main()`, `main_cli()` | `Mortal_Data/` -> `story_flowchart.json` |
-| `tool/build_relationship_matrix.py` | ~247 | `lom-build-matrix` (`python -m tool.build_relationship_matrix`) | Standalone CLI to generate `relationship_matrix.json` from a flowchart with optional `--enrich-with-llm` pass. | `_load_story_text_lookup()`, `_extract_json_object()`, `enrich_matrix_with_llm()`, `build_parser()`, `main()`, `main_cli()` | `story_flowchart.json` (+ optional glossary/config/JSON dir) -> `relationship_matrix.json` |
+| `tool/build_relationship_matrix.py` | ~248 | `lom-build-matrix` (`python -m tool.build_relationship_matrix`) | Standalone CLI to generate `relationship_matrix.json` from a flowchart with optional `--enrich-with-llm` pass (JSON enrichment opts out of game-text validation via `validate_output=False`). | `_load_story_text_lookup()`, `_extract_json_object()`, `enrich_matrix_with_llm()`, `build_parser()`, `main()`, `main_cli()` | `story_flowchart.json` (+ optional glossary/config/JSON dir) -> `relationship_matrix.json` |
 | `tool/improve_glossary.py` | ~194 | `lom-improve-glossary` (`python -m tool.improve_glossary`) | Async LLM glossary refinement script using task `improve_glossary` and `TranslationEngine`. | `improve_glossary_prompts()`, `build_parser()`, `main()`, `main_cli()` | Input glossary JSON + `config.toml` -> `<output_dir>/improved_glossary_prompts_<stem>.json` |
 | `tool/create_glossary.py` | ~142 | `python -m tool.create_glossary` | Legacy/utility aggregator aligning original and translated `entries.Array` JSON folders into JSON + TXT glossaries while filtering out descriptions/dialogues. | `text_process()`, `load_entries()`, `create_grossary()`, `create_aggregated_glossary()` | `--src_folder` + `--tgt_folder` -> `--output_json` + `--output_txt` |
 | `tool/filter_entries_by_category.py` | ~59 | `python -m tool.filter_entries_by_category` | Copies `entries.Array` JSON files into `Story/`, `LegendInfo/`, and/or `Other/` subfolders based on entry `Name` prefixes. | `get_entry_categories()`, `filter_json_by_entry_category()` | `--src_folder` -> `--dst_base_folder/{Story,LegendInfo,Other}/` |
@@ -110,7 +110,7 @@ lom-vie-translate/
 
 ## 4. Module Dependency Graph
 
-The graph below reflects actual import relationships across `src/` and `tool/` (dashed arrows indicate lazy or `TYPE_CHECKING`-only imports). Standalone stdlib-only units (`src/validation.py` and `create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`, `convert_translation_details.py`, `dev_checks.py`) have no internal project imports.
+The graph below reflects actual import relationships across `src/` and `tool/` (dashed arrows indicate lazy or `TYPE_CHECKING`-only imports). Stdlib-only modules (`src/validation.py` — still free of project imports despite being called by `translator.py` — plus `create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`, `convert_translation_details.py`, and `dev_checks.py`) have no internal project imports.
 
 ```mermaid
 flowchart LR
@@ -136,7 +136,7 @@ flowchart LR
         s_ua["src/unity_assets.py"]
         s_ut["src/utils.py"]
         s_lg["src/logger.py"]
-        s_val["src/validation.py<br/>(standalone stdlib-only)"]
+        s_val["src/validation.py<br/>(stdlib-only)"]
     end
 
     s_main --> s_cfg
@@ -164,6 +164,7 @@ flowchart LR
 
     s_tr --> s_lg
     s_tr --> s_ut
+    s_tr --> s_val
     s_tr -.->|"TYPE_CHECKING"| s_cfg
 
     s_rm --> s_fc

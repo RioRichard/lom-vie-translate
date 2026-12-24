@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestone 0 (Stages 0a–0b) and Stage 1 (`M1.1`) are complete; Stage 2 (`M1.2`) is next. Stages 2–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestone 0 (Stages 0a–0b) and Milestone 1 (Stages 1–2) are complete; Stage 3 (`M2.1`) is next. Stages 3–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -30,9 +30,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | --- | --- | --- | --- | --- | --- | --- |
 | **Stage 0a** (`M0.1`) | M0 Readiness | Baseline branch, research preservation, mypy/format baseline, pre-commit, CI, `tool/dev_checks.py` guardrails | **Done** | `c77b437` | 69 collected (10 test modules) | Completed |
 | **Stage 0b** (`M0.2`) | M0 Readiness | Doc parity cleanup + this live Session Progress Board & Stage Cards + cross-session protocol | **Done** | `d04ae89` | 69 collected (10 test modules) | Completed |
-| **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | **Done** | `HEAD` | 100 collected (11 test modules) | Start **Stage 2 (`M1.2`)** |
-| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | Planned | — | — | Start **Stage 2 (`M1.2`)** |
-| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | Planned | — | — | Blocked on Stage 0b |
+| **Stage 1** (`M1.1`) | M1 Validation | Core Validation & Auto-Heal Engine: `src/validation.py` + unit tests (standalone; not wired to engine yet) | **Done** | `6767068` | 100 collected (11 test modules) | Completed |
+| **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | **Done** | `HEAD` | 115 collected (11 test modules) | Start **Stage 3 (`M2.1`)** |
+| **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | Planned | — | — | Start **Stage 3 (`M2.1`)** |
 | **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | Planned | — | — | Blocked on Stage 0b |
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | Planned | — | — | Blocked on Stages 2 & 4 |
 | **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | Planned | — | — | Blocked on Stage 4 |
@@ -41,6 +41,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Blocked on Stages 3, 4 & 7 |
 
 > **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
+>
+> **Stage 2 handoff note:** Validation is now wired into `TranslationEngine.translate_text()` and `process_entry()` with `ValidationConfig` under `[validation]` (defaults: `enabled=true`, `auto_heal=true`, `soft_max_retries=2`, all 7 validator toggles `true`, `length_ratio_min=0.3`, `length_ratio_max=6.0`, `length_ratio_min_chars=6`, `short_phrase_max_chars=60`). Hard failures consume existing route/global attempts with corrective prompts and exhaust to original text (`succeeded=False`, `validation_outcome="hard_failed"`); soft failures re-prompt up to `soft_max_retries` then accept with warnings (`"soft_accepted"`). Auxiliary non-game JSON calls can pass `validate_output=False` (used by relationship enrichment). New `run_stats`/logger fields: `validation_warnings`, `validation_retries`, `validation_failures`. Suite is 115 collected tests (99 test functions across 11 modules); Stage 3 starts from a clean tree.
 
 ---
 
@@ -73,9 +75,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 1 — Dual-Tier Validation & Auto-Healing *(In Progress — Stage 1 Done, Stage 2 Next)*
+### Milestone 1 — Dual-Tier Validation & Auto-Healing *(Completed)*
 
-#### Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine *(Done — `HEAD`)*
+#### Stage 1 (`M1.1`) — Core Validation & Auto-Heal Engine *(Done — `6767068`)*
 
 **Goal:** Build a standalone `src/validation.py` module that validates every candidate translation against hard game-text invariants and soft quality signals, auto-heals benign spacing drift, and produces concise Vietnamese corrective feedback. Do not wire it into the engine in this stage.
 
@@ -114,7 +116,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration *(Planned)*
+#### Stage 2 (`M1.2`) — Validation Config & Bounded Corrective Re-Prompt Integration *(Done — `HEAD`)*
 
 **Goal:** Wire Stage 1 validation into the translation pipeline with configurable switches, auto-healing, bounded corrective re-prompts, safe hard-exhaustion fallback, and soft-exhaustion warnings.
 
@@ -130,22 +132,22 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 - Documentation: `docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/testing.md`, `docs/function-reference.md`, `docs/changelog.md`, this tracker.
 
 **Implementation checklist:**
-- [ ] Add `ValidationConfig` under `[validation]` in `config.py` and `config.toml.template` with at least `enabled = true`, `auto_heal = true`, `soft_max_retries = 2`, and per-validator toggles/thresholds (e.g., lingering CJK, verbatim identity, glossary compliance, length ratio) with Pydantic validation constraints and zero import-time side effects.
-- [ ] Integrate validation into `TranslationEngine.translate_text()` (or a clearly documented helper called by it):
+- [x] Add `ValidationConfig` under `[validation]` in `config.py` and `config.toml.template` with at least `enabled = true`, `auto_heal = true`, `soft_max_retries = 2`, and per-validator toggles/thresholds (e.g., lingering CJK, verbatim identity, glossary compliance, length ratio) with Pydantic validation constraints and zero import-time side effects.
+- [x] Integrate validation into `TranslationEngine.translate_text()` (or a clearly documented helper called by it):
   - Apply `auto_heal_tokens()` to candidate responses before validation, then post-process for output.
   - Hard validator failure -> retry with concise corrective feedback appended to the next attempt prompt within bounded attempts; if exhausted, return original text with `TranslationResult.succeeded=False` so failed output is never cached.
   - Soft validator failure -> corrective re-prompt up to `soft_max_retries` (default `2`); after exhaustion accept the candidate translation and log structured warnings.
   - Guarantee finite total attempts (hard/soft budgets compose without an infinite loop when the model keeps returning invalid output).
-- [ ] Pass entry context needed by validators from `process_entry()` (`original_text`, preprocessed text/marker form, and `glossary_matches` from `prompt_data`) and propagate validation warnings/outcomes into stats/logging without putting failed translations into `translation_pairs`, `contextual_pairs`, or logs containing secrets.
-- [ ] Update existing translator/routing tests so validation defaults do not break pure routing/key-rotation tests (either mock compliant outputs or explicitly configure validation in those tests), and add integration tests for hard/soft paths.
+- [x] Pass entry context needed by validators from `process_entry()` (`original_text`, preprocessed text/marker form, and `glossary_matches` from `prompt_data`) and propagate validation warnings/outcomes into stats/logging without putting failed translations into `translation_pairs`, `contextual_pairs`, or logs containing secrets.
+- [x] Update existing translator/routing tests so validation defaults do not break pure routing/key-rotation tests (either mock compliant outputs or explicitly configure validation in those tests), and add integration tests for hard/soft paths.
 
 **Acceptance tests & checks:**
-- [ ] Unit/integration tests cover: hard failure -> corrective re-prompt -> success; exhausted hard failure -> original returned with `succeeded=False` and never cached; soft failure -> re-prompted up to `soft_max_retries` then accepted with warnings; convergence/no infinite retry loop when mocked LLM repeatedly returns invalid output.
-- [ ] Auto-heal integration test verifies `[|]`/`[||]` markers and spacing artifacts survive validation and post-processing correctly.
-- [ ] Existing routing, key-rotation, fallback, cooldown, and caching tests remain green.
-- [ ] Docs updated (`configuration.md` schema, `features.md` marks M1 complete, `architecture.md`, `testing.md` catalog/totals, `function-reference.md`, `changelog.md`).
+- [x] Unit/integration tests cover: hard failure -> corrective re-prompt -> success; exhausted hard failure -> original returned with `succeeded=False` and never cached; soft failure -> re-prompted up to `soft_max_retries` then accepted with warnings; convergence/no infinite retry loop when mocked LLM repeatedly returns invalid output.
+- [x] Auto-heal integration test verifies `[|]`/`[||]` markers and spacing artifacts survive validation and post-processing correctly.
+- [x] Existing routing, key-rotation, fallback, cooldown, and caching tests remain green.
+- [x] Docs updated (`configuration.md` schema, `features.md` marks M1 complete, `architecture.md`, `testing.md` catalog/totals, `function-reference.md`, `changelog.md`).
 
-**Handoff notes for next session:** _To be filled on completion._ Note any `ValidationConfig` defaults and stats keys added.
+**Handoff notes for next session:** `ValidationConfig` defaults are `enabled=True`, `auto_heal=True`, `soft_max_retries=2`, all hard/soft validator toggles `True`, and thresholds `length_ratio_min=0.3`, `length_ratio_max=6.0`, `length_ratio_min_chars=6`, `short_phrase_max_chars=60` (model validator enforces `length_ratio_min < length_ratio_max`). `TranslationResult` now exposes `validation_warnings`, `validation_result`, `validation_retries`, and `validation_outcome` (`clean`, `soft_accepted`, `hard_failed`, `disabled`, `not_run`); `run_stats` and `TranslationLogger.run_summary()` add `validation_warnings`, `validation_retries`, and `validation_failures`. Auxiliary non-game-text LLM calls (e.g. relationship matrix JSON enrichment) opt out via `translate_text(..., validate_output=False)`. Suite is 115 collected tests across 11 modules; docs synchronized.
 
 ---
 

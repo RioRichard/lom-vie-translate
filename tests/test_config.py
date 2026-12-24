@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from src.config import (
     AppConfig,
@@ -12,6 +13,7 @@ from src.config import (
     RouteRef,
     TaskConfig,
     TierConfig,
+    ValidationConfig,
     load_config,
     parse_api_keys,
 )
@@ -297,3 +299,48 @@ def test_import_src_config_has_zero_side_effects(tmp_path: Path) -> None:
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert result.stdout.strip() == "config.toml"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_validation_config_defaults_template_and_constraints() -> None:
+    cfg = load_config(TEMPLATE_CONFIG, load_env=False)
+    v = cfg.validation
+    assert v.enabled is True
+    assert v.auto_heal is True
+    assert v.soft_max_retries == 2
+    assert v.output_existence is True
+    assert v.token_integrity is True
+    assert v.rich_text_tag_integrity is True
+    assert v.lingering_cjk is True
+    assert v.verbatim_identity is True
+    assert v.glossary_compliance is True
+    assert v.length_ratio is True
+    assert v.length_ratio_min == 0.3
+    assert v.length_ratio_max == 6.0
+    assert v.length_ratio_min_chars == 6
+    assert v.short_phrase_max_chars == 60
+
+    # Configs without a [validation] table default cleanly.
+    minimal = AppConfig.model_validate(_minimal_app_config_data())
+    assert minimal.validation == ValidationConfig()
+
+    valid_custom = ValidationConfig(
+        soft_max_retries=0,
+        length_ratio_min=0.25,
+        length_ratio_max=4.0,
+        length_ratio_min_chars=4,
+        short_phrase_max_chars=40,
+    )
+    assert valid_custom.soft_max_retries == 0
+
+    invalid_cases: list[dict[str, object]] = [
+        {"soft_max_retries": -1},
+        {"length_ratio_min": 0.0},
+        {"length_ratio_min": 1.1},
+        {"length_ratio_max": 0.9},
+        {"length_ratio_min": 2.0, "length_ratio_max": 2.0},
+        {"length_ratio_min_chars": 0},
+        {"short_phrase_max_chars": 0},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ValidationError):
+            ValidationConfig(**kwargs)

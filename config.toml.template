@@ -23,6 +23,32 @@ max_concurrent_file_opens = 100
 # dialogue_window = 4
 
 # =============================================================================
+# Validation (dual-tier game-text checks + bounded corrective re-prompts)
+# =============================================================================
+
+[validation]
+enabled = true
+auto_heal = true
+soft_max_retries = 2
+
+# Hard validators
+output_existence = true
+token_integrity = true
+rich_text_tag_integrity = true
+
+# Soft validators
+lingering_cjk = true
+verbatim_identity = true
+glossary_compliance = true
+length_ratio = true
+
+# Soft length-ratio thresholds
+length_ratio_min = 0.3
+length_ratio_max = 6.0
+length_ratio_min_chars = 6
+short_phrase_max_chars = 60
+
+# =============================================================================
 # Providers
 # =============================================================================
 

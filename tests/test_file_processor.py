@@ -6,12 +6,65 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.config import RunConfig
+from src.config import (
+    AppConfig,
+    ModelConfig,
+    ProviderConfig,
+    RouteRef,
+    RunConfig,
+    TaskConfig,
+    TierConfig,
+    ValidationConfig,
+)
 from src.file_processor import _process_and_store_results, process_entry, process_json_file
 from src.logger import TranslationLogger
 from src.main import build_parser, file_producer, main_async
-from src.translator import TranslationResult
+from src.translator import TranslationEngine, TranslationResult
 from src.utils import CONTEXT_AWARE_IMPROVE_RULE_PROMPT, IMPROVE_RULE_PROMPT
+
+
+def _make_local_engine(
+    *,
+    max_retries: int = 2,
+    validation: ValidationConfig | None = None,
+) -> TranslationEngine:
+    cfg = AppConfig(
+        providers={
+            "local_openai": ProviderConfig(
+                api_base="http://localhost:1234/v1",
+                timeout=180.0,
+                default_api_key="local-no-key",
+                tiers={
+                    "local": TierConfig(
+                        api_key_env="LOCAL_OPENAI_API_KEYS",
+                        max_concurrent=2,
+                        rate_limit_delay=0.0,
+                        quota_cooldown=5.0,
+                        max_retries=max_retries,
+                    ),
+                },
+                models={
+                    "qwen3-14b": ModelConfig(
+                        model_id="openai/qwen3-14b",
+                        temperature=0.1,
+                        max_tokens=1500,
+                    ),
+                },
+            ),
+        },
+        tasks={
+            "translate": TaskConfig(
+                primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+                max_global_retries=0,
+            ),
+        },
+        validation=validation if validation is not None else ValidationConfig(),
+    )
+    return TranslationEngine(cfg)
+
+
+def _make_response(content: str) -> SimpleNamespace:
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 async def test_multiline_cache_hit_preserves_newlines_and_skips_duplicate_llm_call(
@@ -286,6 +339,9 @@ def test_logger_run_summary_math_and_no_implicit_logs_dir(
     assert "New Translations: 5" in summary_text
     assert "Reuse Translations: 4" in summary_text
     assert "Failed: 3" in summary_text
+    assert "Validation Warnings (accepted): 0" in summary_text
+    assert "Validation Re-prompts: 0" in summary_text
+    assert "Validation Failures: 0" in summary_text
 
     # Clamped at 0 when deductions exceed total_translations
     test_logger.run_summary(
@@ -664,3 +720,193 @@ async def test_config_and_main_cli_flowchart_flags_and_validation(
             ]
         )
     assert not (tmp_path / "logs").exists()
+
+
+async def test_process_entry_validation_failure_not_cached_and_stats_propagated() -> None:
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(
+            text="无法翻译的原文",
+            succeeded=False,
+            error="local: hard validation failed: missing_tokens=['{title}']",
+            validation_warnings=["Missing required tokens: ['{title}']"],
+            validation_outcome="hard_failed",
+            validation_retries=2,
+        )
+    )
+
+    translation_pairs: dict[str, str] = {}
+    contextual_pairs: dict[str, str] = {}
+    run_stats = {
+        "failed": 0,
+        "from_pairs": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+    }
+
+    result = await process_entry(
+        entry={"Name": "Story/ValFail", "Text": "原文{title}"},
+        translate_pairs=translation_pairs,
+        contextual_pairs=contextual_pairs,
+        engine=engine,
+        mode="translate",
+        prompt_data={"prompt": "PROMPT", "story_context_header": "Cảnh 1"},
+        run_stats=run_stats,
+    )
+
+    assert result == {"Name": "Story/ValFail", "Text": "无法翻译的原文"}
+    assert run_stats["failed"] == 1
+    assert run_stats["validation_failures"] == 1
+    assert run_stats["validation_retries"] == 2
+    assert run_stats["validation_warnings"] == 0
+    assert translation_pairs == {}
+    assert contextual_pairs == {}
+
+
+async def test_process_entry_accepted_validation_warnings_cached_and_counted() -> None:
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(
+            text="Xin chào 世界",
+            succeeded=True,
+            validation_warnings=["Contains 1 untranslated Chinese characters"],
+            validation_outcome="soft_accepted",
+            validation_retries=2,
+        )
+    )
+
+    translation_pairs: dict[str, str] = {}
+    run_stats = {
+        "failed": 0,
+        "from_pairs": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+    }
+
+    result = await process_entry(
+        entry={"Name": "UI/Soft", "Text": "你好世界"},
+        translate_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        run_stats=run_stats,
+    )
+
+    assert result == {"Name": "UI/Soft", "Text": "Xin chào 世界"}
+    assert run_stats["failed"] == 0
+    assert run_stats["validation_warnings"] == 1
+    assert run_stats["validation_retries"] == 2
+    assert run_stats["validation_failures"] == 0
+    assert translation_pairs == {"你好世界": "Xin chào 世界"}
+
+
+async def test_process_entry_passes_marker_original_and_glossary_context() -> None:
+    captured: list[dict[str, object]] = []
+
+    async def fake_translate_text(**kwargs: object) -> TranslationResult:
+        captured.append(kwargs)
+        return TranslationResult(text="Bản dịch", succeeded=True)
+
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(side_effect=fake_translate_text)
+
+    await process_entry(
+        entry={"Name": "Story/Ctx", "Text": "第一行\n第二行"},
+        translate_pairs={},
+        engine=engine,
+        mode="translate",
+        prompt_data={
+            "prompt": "PROMPT",
+            "glossary_matches": [("第一行", "Dòng đầu")],
+        },
+    )
+    sent = captured[0]["prompt_data"]
+    assert isinstance(sent, dict)
+    assert sent["prompt"] == "PROMPT"
+    assert sent["original_text"] == "第一行[||]第二行"
+    assert sent["glossary_matches"] == [("第一行", "Dòng đầu")]
+
+    await process_entry(
+        entry={"Name": "UI/NoCtx", "Text": "确认\n返回"},
+        translate_pairs={},
+        engine=engine,
+        mode="translate",
+        prompt_data={"prompt": "P2"},
+    )
+    sent2 = captured[1]["prompt_data"]
+    assert isinstance(sent2, dict)
+    assert sent2["original_text"] == "确认[||]返回"
+    assert sent2["glossary_matches"] == []
+
+    await process_entry(
+        entry={"Name": "UI/NoneCtx", "Text": "确认\r返回"},
+        translate_pairs={},
+        engine=engine,
+        mode="translate",
+        prompt_data=None,
+    )
+    sent3 = captured[2]["prompt_data"]
+    assert isinstance(sent3, dict)
+    assert sent3["original_text"] == "确认[|]返回"
+    assert sent3["glossary_matches"] == []
+
+
+async def test_process_entry_real_engine_hard_exhaustion_returns_original_and_never_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    engine = _make_local_engine(max_retries=2)
+    mock_completion = AsyncMock(return_value=_make_response("Xin chào{title}"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    original = "你好{title}\n再见"
+    translation_pairs: dict[str, str] = {}
+    contextual_pairs: dict[str, str] = {}
+    run_stats = {
+        "failed": 0,
+        "from_pairs": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+    }
+    prompt_data = {
+        "prompt": "PROMPT",
+        "original_text": "你好{title}[||]再见",
+        "glossary_matches": [],
+        "story_context_header": "Cảnh 1",
+    }
+
+    result = await process_entry(
+        entry={"Name": "Story/MarkerFail", "Text": original},
+        translate_pairs=translation_pairs,
+        contextual_pairs=contextual_pairs,
+        engine=engine,
+        mode="translate",
+        prompt_data=prompt_data,
+        run_stats=run_stats,
+    )
+
+    assert result == {"Name": "Story/MarkerFail", "Text": original}
+    assert mock_completion.await_count == 2
+    assert run_stats["failed"] == 1
+    assert run_stats["validation_failures"] == 1
+    assert run_stats["validation_retries"] == 2
+    assert run_stats["validation_warnings"] == 0
+    assert translation_pairs == {}
+    assert contextual_pairs == {}
+
+    # Failed validation output is never poisoned into caches; retrying calls the LLM again.
+    await process_entry(
+        entry={"Name": "Story/MarkerFail", "Text": original},
+        translate_pairs=translation_pairs,
+        contextual_pairs=contextual_pairs,
+        engine=engine,
+        mode="translate",
+        prompt_data=prompt_data,
+        run_stats=run_stats,
+    )
+    assert mock_completion.await_count == 4
+    assert run_stats["failed"] == 2
+    assert translation_pairs == {}
+    assert contextual_pairs == {}

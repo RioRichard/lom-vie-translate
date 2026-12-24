@@ -279,11 +279,28 @@ async def process_entry(
     line_start = time.time()
     resolved_task = task_name or mode
 
+    engine_prompt_data: dict[str, Any] | str | None
+    if isinstance(prompt_data, dict):
+        engine_prompt_data = dict(prompt_data)
+        marker_original = engine_prompt_data.get("original_text")
+        if not isinstance(marker_original, str) or not marker_original:
+            marker_original = preprocess_text(original_text)
+        engine_prompt_data["original_text"] = marker_original
+        if "glossary_matches" not in engine_prompt_data:
+            engine_prompt_data["glossary_matches"] = []
+    elif prompt_data is None:
+        engine_prompt_data = {
+            "original_text": preprocess_text(original_text),
+            "glossary_matches": [],
+        }
+    else:
+        engine_prompt_data = prompt_data
+
     result = await engine.translate_text(
         text=original_text,
         task_name=resolved_task,
         name=name,
-        prompt_data=prompt_data,
+        prompt_data=engine_prompt_data,
         override_provider=override_provider,
         override_tier=override_tier,
         override_model=override_model,
@@ -291,6 +308,17 @@ async def process_entry(
 
     line_end = time.time()
     raw_translation = prompt_data.get("raw_translation") if isinstance(prompt_data, dict) else None
+    validation_warnings = list(getattr(result, "validation_warnings", []) or [])
+    validation_retries = int(getattr(result, "validation_retries", 0) or 0)
+    validation_outcome = str(getattr(result, "validation_outcome", "not_run") or "not_run")
+
+    if run_stats is not None:
+        if validation_retries:
+            run_stats["validation_retries"] = (
+                run_stats.get("validation_retries", 0) + validation_retries
+            )
+        if not result.succeeded and validation_outcome == "hard_failed":
+            run_stats["validation_failures"] = run_stats.get("validation_failures", 0) + 1
 
     if not result.succeeded:
         if run_stats is not None:
@@ -298,7 +326,15 @@ async def process_entry(
         logger.warning(
             f"Translation failed for '{name}' (not cached): {result.error or 'unknown error'}"
         )
+        for warning in validation_warnings:
+            logger.warning(f"Validation warning for failed entry '{name}': {warning}")
         return {"Name": name, "Text": result.text}
+
+    if validation_warnings or validation_outcome == "soft_accepted":
+        if run_stats is not None:
+            run_stats["validation_warnings"] = run_stats.get("validation_warnings", 0) + 1
+        for warning in validation_warnings:
+            logger.warning(f"Accepted translation with validation warning for '{name}': {warning}")
 
     if has_story_context:
         if contextual_pairs is not None and context_cache_key not in contextual_pairs:

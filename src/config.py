@@ -71,6 +71,38 @@ class RunConfig(BaseModel):
     max_concurrent_file_opens: int = Field(100, ge=1)
 
 
+class ValidationConfig(BaseModel):
+    """Dual-tier validation, auto-healing, and bounded corrective re-prompt settings."""
+
+    enabled: bool = True
+    auto_heal: bool = True
+    soft_max_retries: int = Field(2, ge=0)
+
+    # Per-validator toggles (Stage 1 hard + soft validators).
+    output_existence: bool = True
+    token_integrity: bool = True
+    rich_text_tag_integrity: bool = True
+    lingering_cjk: bool = True
+    verbatim_identity: bool = True
+    glossary_compliance: bool = True
+    length_ratio: bool = True
+
+    # Length-ratio soft-validator thresholds.
+    length_ratio_min: float = Field(0.3, gt=0.0, le=1.0)
+    length_ratio_max: float = Field(6.0, ge=1.0)
+    length_ratio_min_chars: int = Field(6, ge=1)
+    short_phrase_max_chars: int = Field(60, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_length_ratio_bounds(self) -> Self:
+        if self.length_ratio_min >= self.length_ratio_max:
+            raise ValueError(
+                f"length_ratio_min ({self.length_ratio_min}) must be less than "
+                f"length_ratio_max ({self.length_ratio_max})"
+            )
+        return self
+
+
 class ResolvedRoute(BaseModel):
     provider_name: str
     tier_name: str
@@ -109,6 +141,7 @@ class AppConfig(BaseModel):
     run: RunConfig = Field(default_factory=RunConfig)
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     tasks: dict[str, TaskConfig] = Field(default_factory=dict)
+    validation: ValidationConfig = Field(default_factory=ValidationConfig)
 
     def _validate_route_ref(
         self,

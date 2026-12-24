@@ -131,6 +131,9 @@ class TranslationLogger:
         special_chars: int = 0,
         from_reuse_translation: int = 0,
         failed: int = 0,
+        validation_warnings: int = 0,
+        validation_retries: int = 0,
+        validation_failures: int = 0,
     ) -> None:
         """Log a summary of the entire run to both file (when enabled) and console."""
         new_translations = max(
@@ -154,6 +157,9 @@ class TranslationLogger:
             f"      - New Translations: {new_translations}\n"
             f"      - Reuse Translations: {from_reuse_translation}\n"
             f"      - Failed: {failed}\n"
+            f"      - Validation Warnings (accepted): {validation_warnings}\n"
+            f"      - Validation Re-prompts: {validation_retries}\n"
+            f"      - Validation Failures: {validation_failures}\n"
             f"    Total Time: {total_time:.2f}s"
         )
         self.info(summary)
