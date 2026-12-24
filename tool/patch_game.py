@@ -107,10 +107,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         return result
 
     result = restore_backup(mortal_data_dir=mortal_dir)
-    print(
-        f"Restored backups in {result['mortal_data_dir']}: "
-        f"restored={result['restored_assets']}"
-    )
+    print(f"Restored backups in {result['mortal_data_dir']}: restored={result['restored_assets']}")
     return result
 
 

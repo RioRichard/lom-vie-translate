@@ -9,7 +9,7 @@ This document is the authoritative execution playbook for every LLM / coding age
 Every agent run MUST obey these guardrails without exception:
 
 1. **Strict `.venv` Execution Only:**
-   - ALWAYS run Python, `pytest`, `ruff`, and console scripts via `.venv/bin/...` or `uv run ...`.
+   - ALWAYS run Python, `pytest`, `ruff`, `mypy`, `pre-commit`, and console scripts via `.venv/bin/...` or `uv run ...`.
    - NEVER invoke system `python`, `python3`, or `pip` directly.
 2. **Secrets & Config Hygiene:**
    - API keys live **only** in `.env` (gitignored).
@@ -57,7 +57,7 @@ Follow these 7 steps in order on every implementation session:
 - Reset `logger._file_handler` and `monkeypatch.chdir(tmp_path)` whenever testing `main_async`.
 
 ### Step 5: Format & Run Quality Gates
-- Run all formatting, lint, test, and link checks defined in [Section 3](#3-pre-commit-formatting--quality-gate).
+- Run all formatting, lint, type, test, link, and pre-commit checks defined in [Section 3](#3-pre-commit-formatting--quality-gate).
 - Do not proceed to Step 6/7 until every gate passes with exit code `0`.
 
 ### Step 6: Sync Affected Documentation & Changelog
@@ -82,21 +82,37 @@ Run every applicable check below **before** staging and committing:
 .venv/bin/ruff format <changed_py_file_1> <changed_py_file_2>
 ```
 
-> **Important:** Do **NOT** run `.venv/bin/ruff format .` blindly inside a `feat:` or `fix:` commit if it reformats untouched legacy files. Mixing unrelated formatting diffs with logic changes obscures review history. If repo-wide formatting is ever desired, do it in a dedicated `style:` commit.
+> **Important:** Do **NOT** run `.venv/bin/ruff format .` blindly inside a `feat:` or `fix:` commit if it reformats untouched legacy files. Mixing unrelated formatting diffs with logic changes obscures review history. If repo-wide formatting is ever desired, do it in a dedicated `style:` commit. During the v2 readiness setup, the baseline was formatted once so `ruff format --check .` is enforceable; `docs/` and `research/` are excluded in `[tool.ruff].extend-exclude` so Markdown code fences stay verbatim.
 
-### 3.2 Lint Check (Must Exit `0`)
+### 3.2 Format Check (Must Exit `0`)
+
+```bash
+.venv/bin/ruff format --check .
+```
+
+> If the check fails, run `.venv/bin/ruff format <changed_py_files>` and re-check. Never leave formatting diffs for CI.
+
+### 3.3 Lint Check (Must Exit `0`)
 
 ```bash
 .venv/bin/ruff check .
 ```
 
-### 3.3 Full Test Suite (Must Exit `0`, `0` Failures)
+### 3.4 Type Check (Must Exit `0`)
+
+```bash
+.venv/bin/mypy
+```
+
+`[tool.mypy]` in `pyproject.toml` targets `src` and `tool` with `python_version = "3.12"`, `ignore_missing_imports = true`, `warn_unused_configs = true`, `warn_unused_ignores = true`, `check_untyped_defs = true`, and `plugins = ["pydantic.mypy"]` (so Pydantic `BaseModel` constructors and `default_factory` calls type-check without ignores). Use modern Python 3.12 annotations and avoid `# type: ignore` unless truly needed.
+
+### 3.5 Full Test Suite (Must Exit `0`, `0` Failures)
 
 ```bash
 .venv/bin/pytest -v
 ```
 
-### 3.4 Working Tree & Secret-Leak Audit
+### 3.6 Working Tree & Secret-Leak Audit
 
 ```bash
 git status
@@ -105,43 +121,33 @@ git diff --cached --stat
 
 Verify that **none** of the following are staged or untracked-by-mistake:
 - Secrets or local configs: `.env`, `config.toml`
-- Runtime/build/test artifacts: `logs/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `patch_output/`, `Resource/`, `testcase/`, `old_code/`, `*.bak`
+- Runtime/build/test artifacts: `logs/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `patch_output/`, `Resource/`, `testcase/`, `old_code/`, `*.bak`, `*.pyc`
 - Plaintext API keys inside diffs, test fixtures, logs, or docs
 
-### 3.5 Markdown Relative Link Check (When Modifying Docs)
+The pre-commit `hygiene` hook runs this same check automatically before each commit via `tool/dev_checks.py hygiene`.
+
+### 3.7 Markdown Relative Link Check (When Modifying Docs)
 
 Whenever creating or editing `.md` files in `README.md`, `AGENTS.md`, `docs/`, or `research/`, verify that every relative markdown link resolves to an existing file on disk:
 
 ```bash
-.venv/bin/python -c '
-import re, sys
-from pathlib import Path
-
-roots = [Path("README.md"), Path("AGENTS.md"), *sorted(Path("docs").glob("*.md")), *sorted(Path("research").glob("*.md"))]
-link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-broken = []
-for md in roots:
-    if not md.is_file():
-        continue
-    text = md.read_text(encoding="utf-8")
-    text = re.sub(r"```.*?```", "", text, flags=re.S)
-    text = re.sub(r"`[^`]+`", "", text)
-    for raw in link_re.findall(text):
-        if raw.startswith(("http://", "https://", "mailto:", "#")):
-            continue
-        rel = raw.split("#", 1)[0].strip()
-        if not rel:
-            continue
-        target = (md.parent / rel).resolve()
-        if not target.exists():
-            broken.append((str(md), raw))
-if broken:
-    for src, dst in broken:
-        print(f"BROKEN LINK in {src}: {dst}")
-    sys.exit(1)
-print(f"All relative markdown links valid across {len(roots)} files.")
-'
+.venv/bin/python tool/dev_checks.py doc-links
 ```
+
+This check is also covered by the `doc-links` pre-commit hook and by `pytest` through `tests/test_dev_checks.py`.
+
+### 3.8 Pre-Commit Full Hook Run
+
+```bash
+# One-time local hook installation (includes the commit-msg hook)
+.venv/bin/pre-commit install --install-hooks
+.venv/bin/pre-commit install --hook-type commit-msg
+
+# Run all configured hooks manually before committing
+.venv/bin/pre-commit run --all-files
+```
+
+The local hooks in `.pre-commit-config.yaml` run `ruff check --fix`, `ruff format`, `mypy`, full `pytest`, markdown link checking, staged-file hygiene, and Conventional Commit message validation (`tool/dev_checks.py commit-msg`). CI repeats the hard gates in `.github/workflows/ci.yml`.
 
 ---
 
@@ -149,7 +155,8 @@ print(f"All relative markdown links valid across {len(roots)} files.")
 
 - **One Atomic Commit per Session:** Aim for **one cohesive, self-contained commit** per completed work session covering the code change, its tests, and its synchronized documentation.
 - **Logical Splitting Allowed for Independent Scopes:** When a session legitimately spans independent concerns (for example, a pure `docs:` reconstruction or a standalone `style:` formatting pass alongside a `feat:` change), split them into cleanly separated, independently valid commits where **every commit passes `.venv/bin/ruff check .` and `.venv/bin/pytest -v`**.
-- **Never Commit Broken State:** Never commit half-finished code, failing tests, or lint errors.
+- **Never Commit Broken State:** Never commit half-finished code, failing tests, or lint/type errors.
+- **Enforced local commit-msg hook:** `.pre-commit-config.yaml` validates commit subjects via `.venv/bin/python tool/dev_checks.py commit-msg <file>` after hooks are installed (`pre-commit install --hook-type commit-msg`).
 - **Protect Published History:** Never `git commit --amend`, `git rebase`, or `git push --force` on published/shared history unless explicitly instructed by the user. Never push to a remote unless the user asks.
 
 ---
@@ -167,7 +174,7 @@ and verification results such as ruff + pytest counts>
 
 - **Subject line:** `<= 72` characters, imperative mood (`add`, `fix`, `update`, not `added`/`fixes`), lowercase after the colon, no trailing period.
 - **Scope (optional):** Short module or subsystem noun, e.g., `translator`, `glossary`, `unity`, `flowchart`, `matrix`, `config`, `cli`, `docs`, `tests`.
-- **Body (recommended for non-trivial commits):** Explain *why* rather than repeating the diff, note any domain invariants preserved, and summarize verification (e.g., `Verified: ruff check (0 errors), pytest (55 passed).`).
+- **Body (recommended for non-trivial commits):** Explain *why* rather than repeating the diff, note any domain invariants preserved, and summarize verification (e.g., `Verified: ruff check (0 errors), mypy (0 errors), pytest (69 passed).`).
 
 ### Allowed Commit Types
 
@@ -193,7 +200,7 @@ Extracts 4 structured term categories with paired context, translates
 missing/outdated entries in two waves, and syncs character vi_name into
 story_flowchart.json and relationship_matrix.json.
 
-Verified: .venv/bin/ruff check . (0 errors), .venv/bin/pytest -v (55 passed).
+Verified: .venv/bin/ruff check . (0 errors), .venv/bin/mypy (0 errors), .venv/bin/pytest -v (69 passed).
 ```
 ```text
 fix(unity): reject trailing bytes in LeanLanguageCSV binary parser
@@ -227,9 +234,10 @@ Whenever you change any category in the left column, you **MUST** update every c
 | **New, renamed, or removed tests** (`tests/test_*.py`) | [`docs/testing.md`](./testing.md) (Testcase Catalog & total count) |
 | **New or modified `tool/` utility script** (`tool/*.py`) | [`docs/cli-usage.md`](./cli-usage.md), [`docs/modules.md`](./modules.md), [`docs/function-reference.md`](./function-reference.md), [`docs/changelog.md`](./changelog.md) |
 | **Game-text markers, *xưng hô* rules, character safeguards, or Unity binary invariants** (`src/utils.py`, `src/glossary.py`, `src/story_flowchart.py`, `src/relationship_matrix.py`, `src/unity_assets.py`) | [`docs/game-text-integrity.md`](./game-text-integrity.md), [`docs/testing.md`](./testing.md), [`docs/changelog.md`](./changelog.md) |
-| **Architecture, pipeline stages, or roadmap status** (completing or adding roadmap items) | [`docs/architecture.md`](./architecture.md), [`docs/features.md`](./features.md), [`README.md`](../README.md) (highlights if major), [`docs/changelog.md`](./changelog.md) |
+| **Architecture, pipeline stages, or roadmap status** (completing or adding roadmap items) | [`docs/architecture.md`](./architecture.md), [`docs/features.md`](./features.md), [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) (if milestone status changed), [`README.md`](../README.md) (highlights if major), [`docs/changelog.md`](./changelog.md) |
 | **Agent rules, routing table, or doc structure** (`docs/*.md`, `AGENTS.md`) | [`AGENTS.md`](../AGENTS.md), [`docs/README.md`](./README.md), [`docs/agent-workflow.md`](./agent-workflow.md), [`README.md`](../README.md) (if doc map changed) |
-| **External research reports** (`research/*.md`) | [`research/README.md`](../research/README.md), [`docs/features.md`](./features.md) (roadmap pointer only — do not mark as implemented) |
+| **CI, pre-commit hooks, or developer guardrail scripts** (`.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `tool/dev_checks.py`) | [`docs/agent-workflow.md`](./agent-workflow.md), [`docs/contributing.md`](./contributing.md), [`docs/cli-usage.md`](./cli-usage.md), [`docs/modules.md`](./modules.md), [`docs/function-reference.md`](./function-reference.md), [`docs/testing.md`](./testing.md) (if tests added), [`AGENTS.md`](../AGENTS.md), [`docs/changelog.md`](./changelog.md) |
+| **External research reports** (`research/*.md`) | [`research/README.md`](../research/README.md), [`research/`](../research/README.md), [`docs/features.md`](./features.md), [`docs/v2-refactor-plan.md`](./v2-refactor-plan.md) (roadmap pointer only — do not mark as implemented) |
 
 ---
 

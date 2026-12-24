@@ -23,11 +23,18 @@ uv sync --group dev
 cp .env.template .env
 cp config.toml.template config.toml
 
-# 3. Verify environment, lint, and tests
+# 3. Install local pre-commit hooks (including Conventional Commit validation)
+.venv/bin/pre-commit install --install-hooks
+.venv/bin/pre-commit install --hook-type commit-msg
+
+# 4. Verify environment, format, lint, types, and tests
 .venv/bin/python --version
 .venv/bin/lom-translate --help
+.venv/bin/ruff format --check .
 .venv/bin/ruff check .
+.venv/bin/mypy
 .venv/bin/pytest -v
+.venv/bin/pre-commit run --all-files
 ```
 
 ### Strict `.venv` Rule
@@ -46,6 +53,8 @@ Ruff is the single formatter and linter for the repository:
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+# Markdown code fences in docs/research are prose examples, not formatted sources.
+extend-exclude = ["docs", "research"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
@@ -53,7 +62,33 @@ ignore = ["E501"]
 ```
 
 - Format files you modify with `.venv/bin/ruff format <changed_files>` (avoid reformatting untouched legacy files in the same commit as a feature or bugfix).
-- Verify `.venv/bin/ruff check .` exits with code `0` before committing.
+- Verify `.venv/bin/ruff format --check .` and `.venv/bin/ruff check .` both exit with code `0` before committing.
+- The repo-wide baseline was normalized once during v2 readiness; future feature/fix commits should only format files they touch. `docs/` and `research/` are excluded because Ruff 0.17+ can format Python code fences inside Markdown, which would alter prose examples and preserved research reports.
+
+### Static Type Checking (`mypy`)
+
+`mypy` checks `src` and `tool` under Python 3.12 typing rules:
+
+```toml
+[tool.mypy]
+files = ["src", "tool"]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_configs = true
+warn_unused_ignores = true
+check_untyped_defs = true
+plugins = ["pydantic.mypy"]
+```
+
+- Run `.venv/bin/mypy` before every commit (CI and pre-commit enforce it).
+- The `pydantic.mypy` plugin understands `BaseModel` field/default-factory signatures, so no per-call `# type: ignore[call-arg]` workarounds are needed; `mypy src tool tests` also passes cleanly.
+- Use modern Python 3.12 annotations (`list[str]`, `dict[str, Any]`, `str | None`) and avoid unused `# type: ignore` comments.
+
+### Local Hooks & CI Gates
+
+- `.pre-commit-config.yaml` runs local-only hooks: `ruff check --fix`, `ruff format`, `mypy`, full `pytest`, markdown link checking, staged-file hygiene, and `commit-msg` Conventional Commit validation (`tool/dev_checks.py`).
+- `.github/workflows/ci.yml` runs format check, lint, `mypy`, and `pytest -v` on pushes to `main` / `refactor/**` and on pull requests.
+- Run `.venv/bin/pre-commit run --all-files` before committing to execute every local gate at once.
 
 ### Architectural & Python 3.12 Conventions
 
@@ -109,13 +144,16 @@ External benchmarks, literature surveys, model comparisons, and candidate techni
 
 Before opening a pull request or finalizing a commit:
 
-- [ ] **Formatting:** `.venv/bin/ruff format <changed_py_files>` applied to modified Python files.
+- [ ] **Formatting:** `.venv/bin/ruff format <changed_py_files>` applied to modified Python files and `.venv/bin/ruff format --check .` exits `0`.
 - [ ] **Lint Gate:** `.venv/bin/ruff check .` exits with `0` errors.
+- [ ] **Type Gate:** `.venv/bin/mypy` exits with `0` errors.
 - [ ] **Test Gate:** `.venv/bin/pytest -v` passes with `0` failures and covers all new/changed behavior.
+- [ ] **Pre-Commit Gate:** `.venv/bin/pre-commit run --all-files` passes all hooks (format, lint, mypy, pytest, doc links, hygiene).
 - [ ] **Game-Text Integrity:** Explicit `encoding="utf-8"`, `ensure_ascii=False`, preserved game markup/placeholders, and failed translations never cached (see [Game-Text Integrity](./game-text-integrity.md)).
 - [ ] **Documentation Sync:** Updated all affected files in `docs/`, `README.md`, `AGENTS.md`, and `docs/changelog.md` (see the Documentation Sync Matrix in [Agent Workflow](./agent-workflow.md)).
 - [ ] **Git Hygiene:** Checked `git status` and `git diff --cached` — zero `.env`, `config.toml`, `logs/`, `Resource/`, `patch_output/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `testcase/`, `old_code/`, or `*.bak` files staged. Keep `uv.lock` committed if dependencies changed.
-- [ ] **Commit Messages:** Follow [Conventional Commits](./agent-workflow.md#5-commit-message-convention-conventional-commits) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `perf:`, `style:`, `build:`).
+- [ ] **Commit Messages:** Follow [Conventional Commits](./agent-workflow.md#5-commit-message-convention-conventional-commits) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `perf:`, `style:`, `build:`) and verify the `commit-msg` hook passes.
+- [ ] **CI:** `.github/workflows/ci.yml` passes on the branch before requesting merge.
 
 ---
 

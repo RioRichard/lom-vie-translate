@@ -107,7 +107,9 @@ def _build_synthetic_v22_asset(objects_spec: list[tuple[int, int, bytes]]) -> by
     full.extend(data_buf)
 
     for idx, (path_id, byte_start, byte_size, type_id) in enumerate(table_entries):
-        struct.pack_into("<qQII", full, table_pos + idx * 24, path_id, byte_start, byte_size, type_id)
+        struct.pack_into(
+            "<qQII", full, table_pos + idx * 24, path_id, byte_start, byte_size, type_id
+        )
 
     return bytes(full)
 
@@ -116,7 +118,7 @@ def _create_sample_mortal_dir(tmp_path: Path) -> tuple[Path, bytes, bytes, bytes
     mortal_dir = tmp_path / "Mortal_Data"
     mortal_dir.mkdir(parents=True, exist_ok=True)
 
-    pre_obj = b"\xAA\xBB\xCC\xDD" * 9 + b"\x01\x02\x03"
+    pre_obj = b"\xaa\xbb\xcc\xdd" * 9 + b"\x01\x02\x03"
     eng_csv_obj = _make_lean_csv_object(
         "English",
         [("Story/D_1_001", "Hello there"), ("Story/D_1_002", "Goodbye")],
@@ -428,9 +430,7 @@ def test_install_from_json_dir_and_invalid_serialized_file(tmp_path: Path) -> No
     json_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     # Install directly via CLI without --patch-dir (builds into temp dir then installs)
-    res = patch_game_main(
-        ["--mode", "install", "-md", str(mortal_dir), "-jd", str(extracted_dir)]
-    )
+    res = patch_game_main(["--mode", "install", "-md", str(mortal_dir), "-jd", str(extracted_dir)])
     assert res["installed_assets"] == ["level0"]
     assert res["backups_created"] == ["level0.bak"]
     assert (mortal_dir / "level0.bak").read_bytes() == orig_level0_bytes
@@ -451,4 +451,3 @@ def test_install_from_json_dir_and_invalid_serialized_file(tmp_path: Path) -> No
     struct.pack_into(">I", bad_ver, 8, 21)
     with pytest.raises(ValueError, match="Unsupported SerializedFile version: 21"):
         parse_serialized_file(bytes(bad_ver))
-

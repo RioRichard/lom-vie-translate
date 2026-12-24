@@ -176,18 +176,14 @@ def test_parse_api_keys_and_key_fallback_semantics(monkeypatch: pytest.MonkeyPat
     assert local_auth_route.requires_api_key is False
 
     # Cloud tier without env keys has requires_api_key=True and empty api_keys
-    gemini_empty = cfg.resolve_route(
-        RouteRef(provider="gemini", tier="free", model="gemma-3-27b")
-    )
+    gemini_empty = cfg.resolve_route(RouteRef(provider="gemini", tier="free", model="gemma-3-27b"))
     assert gemini_empty.api_keys == []
     assert gemini_empty.uses_default_key is False
     assert gemini_empty.requires_api_key is True
 
     # Cloud tier with env keys populates api_keys
     monkeypatch.setenv("GEMINI_FREE_API_KEYS", "gem-1, gem-2")
-    gemini_ready = cfg.resolve_route(
-        RouteRef(provider="gemini", tier="free", model="gemma-3-27b")
-    )
+    gemini_ready = cfg.resolve_route(RouteRef(provider="gemini", tier="free", model="gemma-3-27b"))
     assert gemini_ready.api_keys == ["gem-1", "gem-2"]
     assert gemini_ready.uses_default_key is False
     assert gemini_ready.requires_api_key is True

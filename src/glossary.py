@@ -123,7 +123,9 @@ async def load_glossary_async(
         try:
             async with aiofiles.open(file, encoding="utf-8") as f:
                 content = await f.read()
-            _parse_glossary_content(content, file.suffix, name_to_translated, original_to_translated)
+            _parse_glossary_content(
+                content, file.suffix, name_to_translated, original_to_translated
+            )
         except json.JSONDecodeError as e:
             logger.error(f"Invalid JSON in glossary file {file}: {e}")
         except Exception as e:
@@ -145,7 +147,9 @@ def load_glossary(
         try:
             with open(file, encoding="utf-8") as f:
                 content = f.read()
-            _parse_glossary_content(content, file.suffix, name_to_translated, original_to_translated)
+            _parse_glossary_content(
+                content, file.suffix, name_to_translated, original_to_translated
+            )
         except json.JSONDecodeError as e:
             logger.error(f"Invalid JSON in glossary file {file}: {e}")
         except Exception as e:
@@ -237,9 +241,7 @@ def find_original_matches(
         return []
 
     matches = [
-        (orig, trans)
-        for orig, trans in original_to_translated.items()
-        if orig and orig in text
+        (orig, trans) for orig, trans in original_to_translated.items() if orig and orig in text
     ]
     return sorted(matches, key=lambda item: len(item[0]), reverse=True)
 
@@ -888,9 +890,7 @@ async def _translate_glossary_wave(
     ) -> tuple[str, list[dict[str, str]], str | None]:
         rep = next((c for c in cands_for_orig if c.get("Context")), cands_for_orig[0])
         sub_matches = [
-            m
-            for m in find_original_matches(orig_text, original_to_translated)
-            if m[0] != orig_text
+            m for m in find_original_matches(orig_text, original_to_translated) if m[0] != orig_text
         ]
         prompt = build_glossary_term_prompt(
             original_text=orig_text,
@@ -921,7 +921,11 @@ async def _translate_glossary_wave(
             return orig_text, cands_for_orig, None
 
         translated = str(getattr(result, "text", "") or "").strip()
-        return (orig_text, cands_for_orig, translated) if translated else (orig_text, cands_for_orig, None)
+        return (
+            (orig_text, cands_for_orig, translated)
+            if translated
+            else (orig_text, cands_for_orig, None)
+        )
 
     wave_results = await asyncio.gather(
         *[translate_group(orig_text, items) for orig_text, items in grouped.items()]
@@ -1139,11 +1143,7 @@ async def autocheck_and_sync_glossary(
             relationship_matrix, flowchart, name_to_translated, original_to_translated
         )
         stats["matrix_updated"] = rm_updated
-        if (
-            rm_updated > 0
-            and relationship_file
-            and hasattr(relationship_matrix, "to_json_file")
-        ):
+        if rm_updated > 0 and relationship_file and hasattr(relationship_matrix, "to_json_file"):
             relationship_matrix.to_json_file(relationship_file)
 
     return name_to_translated, original_to_translated, stats

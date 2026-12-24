@@ -250,8 +250,12 @@ async def test_prepare_prompt_data_raw_preprocessing_and_story_context() -> None
 
     class StubFlowchart:
         characters = {
-            "player": SimpleNamespace(vi_name="Triệu Hoạt", zh_name="赵活", zh_title="Đệ tử ngoại thất"),
-            "brother1": SimpleNamespace(vi_name="Đường Bố Y", zh_name="唐布衣", zh_title="Đại sư huynh"),
+            "player": SimpleNamespace(
+                vi_name="Triệu Hoạt", zh_name="赵活", zh_title="Đệ tử ngoại thất"
+            ),
+            "brother1": SimpleNamespace(
+                vi_name="Đường Bố Y", zh_name="唐布衣", zh_title="Đại sư huynh"
+            ),
         }
 
         def get_line_context(self, key: str, window: int = 4, lookahead: int = 1):

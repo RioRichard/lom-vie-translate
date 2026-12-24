@@ -438,7 +438,9 @@ def test_extract_story_flowchart_from_synthetic_mortal_data(tmp_path: Path) -> N
         else:
             sys.modules["src.unity_assets"] = old_mod
 
-    fake_extract.assert_called_once_with(mortal_dir, str(tmp_path / "json_out"), language="ChineseSimplified")
+    fake_extract.assert_called_once_with(
+        mortal_dir, str(tmp_path / "json_out"), language="ChineseSimplified"
+    )
     assert len(summary_full["json_files"]) == 1
 
     # Guard missing dir

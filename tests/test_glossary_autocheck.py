@@ -33,7 +33,13 @@ def _reset_logger_file_handler():
         logger._log_file = None
 
 
-def _make_entry_file(path: Path, entries: list[dict[str, str]], *, array_format: bool = True, language: str = "ChineseSimplified") -> None:
+def _make_entry_file(
+    path: Path,
+    entries: list[dict[str, str]],
+    *,
+    array_format: bool = True,
+    language: str = "ChineseSimplified",
+) -> None:
     payload = {
         "Language": language,
         "entries": {"Array": entries} if array_format else entries,
@@ -227,7 +233,9 @@ async def test_autocheck_in_sync_preservation_zero_llm_calls(tmp_path: Path) -> 
         # Manual/custom term not present in input_dir must be preserved
         {"Name": "Custom/ManualTerm", "Original": "江湖", "Translated": "Giang hồ"},
     ]
-    glossary_json.write_text(json.dumps(initial_entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    glossary_json.write_text(
+        json.dumps(initial_entries, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     engine = MagicMock()
     engine.translate_text = AsyncMock()
@@ -257,7 +265,9 @@ async def test_autocheck_in_sync_preservation_zero_llm_calls(tmp_path: Path) -> 
     assert "林青云=Lâm Thanh Vân" in txt_content
 
 
-async def test_autocheck_outdated_term_detection_invalidates_and_retranslates(tmp_path: Path) -> None:
+async def test_autocheck_outdated_term_detection_invalidates_and_retranslates(
+    tmp_path: Path,
+) -> None:
     input_dir = tmp_path / "inputs"
     input_dir.mkdir()
     _make_entry_file(
@@ -558,9 +568,7 @@ async def test_main_async_glossary_mode_auto_preflight_and_no_auto_glossary(
             out = "Hãy dùng Thanh Cương Kiếm!"
         else:
             out = "Dịch thử"
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=out))]
-        )
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=out))])
 
     mock_completion = AsyncMock(side_effect=fake_acompletion)
     monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
@@ -625,7 +633,9 @@ async def test_main_async_glossary_mode_auto_preflight_and_no_auto_glossary(
     # 2 glossary LLM calls (林风, 青钢剑) + 2 file entries (Equip/Desc/sword_1, Story/S1_D1);
     # Character/c1 and Equip/Name/sword_1 hit the freshly synced glossary!
     assert mock_completion.await_count == 4
-    story_prompt = next(p for p in captured_prompts if "Văn bản cần được dịch:\n请使用青钢剑！" in p)
+    story_prompt = next(
+        p for p in captured_prompts if "Văn bản cần được dịch:\n请使用青钢剑！" in p
+    )
     assert "- 青钢剑=Thanh Cương Kiếm" in story_prompt
 
     translated_b = json.loads((out_dir_b / "json" / "items.json").read_text(encoding="utf-8"))

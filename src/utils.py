@@ -78,9 +78,7 @@ IMPROVE_RULE_PROMPT = (
     "9. Sử dụng bản dịch thô để THAM KHẢO về xưng hô cũng như mối quan hệ giữa các nhân vật."
 )
 
-CONTEXT_AWARE_IMPROVE_RULE_PROMPT = (
-    "9. Ưu tiên tuyệt đối Ngữ cảnh cốt truyện và Quy tắc xưng hô (Relationship Matrix) được cung cấp ở trên để dịch đúng xưng hô, vai vế và cảm xúc nhân vật; chỉ dùng bản dịch thô để tham khảo ý nghĩa và PHẢI sửa lại xưng hô nếu bản dịch thô bị sai."
-)
+CONTEXT_AWARE_IMPROVE_RULE_PROMPT = "9. Ưu tiên tuyệt đối Ngữ cảnh cốt truyện và Quy tắc xưng hô (Relationship Matrix) được cung cấp ở trên để dịch đúng xưng hô, vai vế và cảm xúc nhân vật; chỉ dùng bản dịch thô để tham khảo ý nghĩa và PHẢI sửa lại xưng hô nếu bản dịch thô bị sai."
 
 STORY_CONTEXT_PROMPT = """
 Bối cảnh câu chuyện: Legend of Mortal là câu chuyện bối cảnh kiếm hiệp cổ trang diễn ra vào triều Tống tại Trung Quốc đang dần suy yếu.
@@ -107,9 +105,7 @@ def build_translation_prompt(
     sections: list[str] = [header]
 
     if normalized_context:
-        sections.append(
-            f"Thông tin ngữ cảnh & xưng hô trong cảnh hiện tại:\n{normalized_context}"
-        )
+        sections.append(f"Thông tin ngữ cảnh & xưng hô trong cảnh hiện tại:\n{normalized_context}")
 
     if glossary_matches:
         glossary_lines = ["Một số thuật ngữ/cụm từ cần giữ nguyên:"]

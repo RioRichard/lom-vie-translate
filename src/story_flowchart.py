@@ -235,9 +235,7 @@ _SWITCH_ASSIGN_RE = re.compile(
 _COND_ASSIGN_RE = re.compile(
     r'^(?:local\s+)?([A-Za-z0-9_]+)\s*=\s*checkpointmanager\.Condition\("([^"]+)"\)'
 )
-_CHOOSE_ASSIGN_RE = re.compile(
-    r'^(?:local\s+)?([A-Za-z0-9_]+)\s*=\s*choose\(([A-Za-z0-9_]+)\)'
-)
+_CHOOSE_ASSIGN_RE = re.compile(r"^(?:local\s+)?([A-Za-z0-9_]+)\s*=\s*choose\(([A-Za-z0-9_]+)\)")
 _OPTION_ASSIGN_RE = re.compile(
     r'^([A-Za-z0-9_]+)\[(\d+)\]\s*=.*?(?:"(?:[a-z]+\+)?(O_[A-Za-z0-9_]+)(?:\+[^"]*)?")'
 )
@@ -525,7 +523,13 @@ def _strip_lua_inline_comment(line: str) -> str:
             in_single = not in_single
         elif ch == '"' and not in_single:
             in_double = not in_double
-        elif ch == "-" and not in_single and not in_double and i + 1 < len(line) and line[i + 1] == "-":
+        elif (
+            ch == "-"
+            and not in_single
+            and not in_double
+            and i + 1 < len(line)
+            and line[i + 1] == "-"
+        ):
             return line[:i].strip()
         i += 1
     return line.strip()
@@ -879,7 +883,9 @@ def _extract_lean_csv_chinese_simplified(level_path: Path) -> dict[str, str]:
     if not level_path.is_file():
         return {}
     raw, objects = _scan_unity_v22_objects(level_path)
-    expected_lang_prefix = struct.pack("<I", len("ChineseSimplified")) + b"ChineseSimplified\x00\x00\x00"
+    expected_lang_prefix = (
+        struct.pack("<I", len("ChineseSimplified")) + b"ChineseSimplified\x00\x00\x00"
+    )
     results: dict[str, str] = {}
 
     for obj in objects:
@@ -950,7 +956,9 @@ def _extract_checkpoint_titles(ggm_assets_path: Path) -> tuple[dict[str, str], d
 def _infer_gender_from_info(char_id: str, zh_name: str, zh_title: str) -> str:
     if char_id in CURATED_CHARACTERS:
         return CURATED_CHARACTERS[char_id]["gender"]
-    if char_id.startswith(("girl", "sister", "trainee_girl", "big_trainee_girl", "aunt", "showgirl")):
+    if char_id.startswith(
+        ("girl", "sister", "trainee_girl", "big_trainee_girl", "aunt", "showgirl")
+    ):
         return "female"
     if char_id.startswith(("brother", "boy", "master")):
         return "male"
@@ -1075,7 +1083,11 @@ def _build_characters_catalog(
                 for tid in target_ids:
                     info = ensure_char(tid)
                     for alias in parts:
-                        if alias not in info.aliases and alias != info.zh_name and alias != info.zh_title:
+                        if (
+                            alias not in info.aliases
+                            and alias != info.zh_name
+                            and alias != info.zh_title
+                        ):
                             info.aliases.append(alias)
                     if not info.zh_name and parts:
                         info.zh_name = parts[0]
@@ -1093,14 +1105,14 @@ def _build_characters_catalog(
             info.traits = curated["traits"]
 
     for cid, info in characters.items():
-        curated = _resolve_curated_base(cid, info.zh_name)
-        if curated:
+        curated_base = _resolve_curated_base(cid, info.zh_name)
+        if curated_base:
             if not info.vi_name:
-                info.vi_name = curated["vi_name"]
+                info.vi_name = curated_base["vi_name"]
             if not info.gender:
-                info.gender = curated["gender"]
+                info.gender = curated_base["gender"]
             if not info.traits:
-                info.traits = curated["traits"]
+                info.traits = curated_base["traits"]
         if not info.gender:
             info.gender = _infer_gender_from_info(cid, info.zh_name, info.zh_title)
 
@@ -1140,8 +1152,7 @@ def extract_story_flowchart_from_mortal_data(mortal_data_dir: str | Path) -> Sto
         # always prefer the localized script containing luamanager.GetStoryText.
         existing = raw_scripts.get(asset_name)
         if existing is None or (
-            "luamanager.GetStoryText" in script_text
-            and "luamanager.GetStoryText" not in existing
+            "luamanager.GetStoryText" in script_text and "luamanager.GetStoryText" not in existing
         ):
             raw_scripts[asset_name] = script_text
 

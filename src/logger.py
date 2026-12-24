@@ -110,9 +110,7 @@ class TranslationLogger:
         """Log details of a single translation."""
         action = "Translation" if mode == "translate" else "Improvement"
         message = (
-            f"{action} completed in {duration:.2f}s\n"
-            f"    Name: {name}\n"
-            f"    Original: {original}\n"
+            f"{action} completed in {duration:.2f}s\n    Name: {name}\n    Original: {original}\n"
         )
 
         if mode == "improve" and raw_translation:

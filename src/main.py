@@ -4,7 +4,9 @@ import json
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Coroutine
 from pathlib import Path
+from typing import Any
 
 import aiofiles
 from tqdm.asyncio import tqdm as async_tqdm
@@ -84,9 +86,7 @@ async def file_producer(
                 if translated_file_path:
                     async with aiofiles.open(translated_file_path, encoding="utf-8") as f:
                         translated_content = await f.read()
-                        async_tqdm.write(
-                            f"Queued raw translated file: {translated_file_path.name}"
-                        )
+                        async_tqdm.write(f"Queued raw translated file: {translated_file_path.name}")
                 elif progress_bar is not None:
                     progress_bar.write(
                         f"Warning: No raw translated file found for {original_file_path.name} in improve mode. Processing original only."
@@ -297,18 +297,14 @@ async def main_async(argv: list[str] | None = None) -> None:
     pairs_output_dir_arg = (
         args.pairs_output_dir if args.pairs_output_dir is not None else run_cfg.pairs_output_dir
     )
-    glossary_file = (
-        args.glossary_file if args.glossary_file is not None else run_cfg.glossary_file
-    )
+    glossary_file = args.glossary_file if args.glossary_file is not None else run_cfg.glossary_file
     old_dir = args.old_dir if args.old_dir is not None else run_cfg.old_dir
     old_file = args.old_file if args.old_file is not None else run_cfg.old_file
     flowchart_file_arg = (
         args.flowchart_file if args.flowchart_file is not None else run_cfg.flowchart_file
     )
     relationship_file_arg = (
-        args.relationship_file
-        if args.relationship_file is not None
-        else run_cfg.relationship_file
+        args.relationship_file if args.relationship_file is not None else run_cfg.relationship_file
     )
     dialogue_window = (
         args.dialogue_window if args.dialogue_window is not None else run_cfg.dialogue_window
@@ -519,7 +515,7 @@ async def main_async(argv: list[str] | None = None) -> None:
             return
 
     # --- Asynchronous Data Loading ---
-    data_tasks = []
+    data_tasks: list[tuple[str, Coroutine[Any, Any, Any]]] = []
     if not auto_sync_active:
         data_tasks.append(
             ("glossary", load_glossary_async(glossary_file, glossary_dir=run_cfg.glossary_dir))
@@ -547,7 +543,7 @@ async def main_async(argv: list[str] | None = None) -> None:
         logger.info(f"Loaded {len(translation_cache)} old translation pairs for cache.")
 
     # --- File Processing Pipeline ---
-    all_data_dict = []
+    all_data_dict: list[dict[str, Any]] = []
     translation_pairs: OrderedDict[str, str] = OrderedDict()
     run_stats = {
         "from_cache": 0,

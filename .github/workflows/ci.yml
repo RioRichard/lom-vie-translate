@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "refactor/**"
+  pull_request:
+
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dev environment (Python from .python-version)
+        run: uv sync --group dev
+
+      - name: Check formatting
+        run: .venv/bin/ruff format --check .
+
+      - name: Lint
+        run: .venv/bin/ruff check .
+
+      - name: Type check (src + tool)
+        run: .venv/bin/mypy
+
+      - name: Run tests (includes dev-check and doc-link tests)
+        run: .venv/bin/pytest -v

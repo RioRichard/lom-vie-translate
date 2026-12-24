@@ -301,7 +301,9 @@ def test_logger_run_summary_math_and_no_implicit_logs_dir(
     assert not (tmp_path / "logs").exists()
 
 
-async def test_context_safe_caching_prevents_cross_speaker_collision_and_keeps_pairs_clean() -> None:
+async def test_context_safe_caching_prevents_cross_speaker_collision_and_keeps_pairs_clean() -> (
+    None
+):
     engine = MagicMock()
     engine.translate_text = AsyncMock(
         side_effect=[
@@ -635,9 +637,7 @@ async def test_config_and_main_cli_flowchart_flags_and_validation(
     assert cfg.dialogue_window == 4
 
     parser = build_parser()
-    parsed = parser.parse_args(
-        ["-ff", "flow.json", "-rf", "rel.json", "-dw", "6"]
-    )
+    parsed = parser.parse_args(["-ff", "flow.json", "-rf", "rel.json", "-dw", "6"])
     assert parsed.flowchart_file == "flow.json"
     assert parsed.relationship_file == "rel.json"
     assert parsed.dialogue_window == 6

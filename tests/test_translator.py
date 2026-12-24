@@ -16,9 +16,7 @@ from src.utils import build_translation_prompt
 
 
 def _make_response(content: str | None) -> SimpleNamespace:
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
-    )
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
 def _build_engine_config(

@@ -233,9 +233,7 @@ async def prepare_prompt_data(
 
         glossary_matches = find_original_matches(text, original_to_translated)
         raw_val = raw_by_name.get(name)
-        raw_translation = (
-            preprocess_text(raw_val.strip()) if raw_val and raw_val.strip() else None
-        )
+        raw_translation = preprocess_text(raw_val.strip()) if raw_val and raw_val.strip() else None
 
         story_ctx = _build_story_context(
             name=name,

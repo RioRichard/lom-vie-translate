@@ -8,13 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **v2 Refactor Readiness & Developer Guardrails**:
+  - Added [`v2-refactor-plan.md`](./v2-refactor-plan.md) turning complementary work from `origin/refactor/v2` (`873aa15`) and research reports into ordered M0–M3 milestones with explicit acceptance criteria; started branch `refactor/v2-next` from `main` (`e04e0f8`).
+  - Preserved and registered two December 2026 research reports in [`research/`](../research/README.md): [`address-and-names-cn-en-jp-to-vn.md`](../research/address-and-names-cn-en-jp-to-vn.md) and the English [`update-2026-12-newest-models.md`](../research/update-2026-12-newest-models.md) (companion to the existing Vietnamese `.vi.md` edition).
+  - Added [`tool/dev_checks.py`](../tool/dev_checks.py) (`commit-msg`, `hygiene`, `doc-links` guardrails), local-only `.pre-commit-config.yaml` hooks, `.github/workflows/ci.yml`, and guardrail coverage in [`tests/test_dev_checks.py`](../tests/test_dev_checks.py) (14 collected tests).
+  - Added `mypy>=1.10.0` (with `plugins = ["pydantic.mypy"]`), `pre-commit>=3.7.0`, `types-aiofiles`, and `types-tqdm` to the `dev` dependency group, with `[tool.mypy]` targeting `src` and `tool`.
+
 ### Changed
 - Reconstructed repository documentation into a modular multi-audience structure:
   - Refactored [`README.md`](../README.md) into a concise human user and contributor entry point.
   - Added [`AGENTS.md`](../AGENTS.md) as a compact, high-signal entry point and doc-routing hub for LLM / coding agents.
-  - Replaced monolithic `GEMINI.md` with dedicated documentation under [`docs/`](./README.md): [`features.md`](./features.md), [`architecture.md`](./architecture.md), [`configuration.md`](./configuration.md), [`cli-usage.md`](./cli-usage.md), [`modules.md`](./modules.md), [`function-reference.md`](./function-reference.md), [`testing.md`](./testing.md), [`game-text-integrity.md`](./game-text-integrity.md), [`troubleshooting.md`](./troubleshooting.md), [`contributing.md`](./contributing.md), [`agent-workflow.md`](./agent-workflow.md), and [`changelog.md`](./changelog.md).
-  - Organized external studies under [`research/`](../research/README.md) with [`research/README.md`](../research/README.md) governing the four December 2026 reports (`llm-translation-tools-report.md`, `prompt-language-guidance.md`, `translation-techniques-openweight.md`, `update-2026-12-newest-models.vi.md`).
+  - Replaced monolithic `GEMINI.md` with dedicated documentation under [`docs/`](./README.md): [`features.md`](./features.md), [`v2-refactor-plan.md`](./v2-refactor-plan.md), [`architecture.md`](./architecture.md), [`configuration.md`](./configuration.md), [`cli-usage.md`](./cli-usage.md), [`modules.md`](./modules.md), [`function-reference.md`](./function-reference.md), [`testing.md`](./testing.md), [`game-text-integrity.md`](./game-text-integrity.md), [`troubleshooting.md`](./troubleshooting.md), [`contributing.md`](./contributing.md), [`agent-workflow.md`](./agent-workflow.md), and [`changelog.md`](./changelog.md).
+  - Organized external studies under [`research/`](../research/README.md) with [`research/README.md`](../research/README.md) governing the six December 2026 reports (`llm-translation-tools-report.md`, `prompt-language-guidance.md`, `translation-techniques-openweight.md`, `update-2026-12-newest-models.vi.md`, `update-2026-12-newest-models.md`, and `address-and-names-cn-en-jp-to-vn.md`).
   - Updated `.gitignore` to allow `AGENTS.md`, `docs/`, and `research/` while retiring `GEMINI.md`.
+- Applied a repo-wide `ruff format` baseline and excluded `docs/` and `research/` from Ruff formatting so Markdown code fences remain verbatim; added minimal typing annotations in `src/file_processor.py`, `src/main.py`, and `src/story_flowchart.py`.
+- Configured pytest `asyncio_default_fixture_loop_scope = "function"` and updated docs/guardrails to require `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` (now 10 test modules / 69 collected tests and 11 `tool/` scripts).
 
 ---
 

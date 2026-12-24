@@ -192,7 +192,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         _rule("default", "đệ tử", "chưởng môn / sư phụ", "chưởng môn", "cung kính, khiêm nhường"),
         {
             "disciple": _rule("disciple", "đệ tử", "sư phụ", "ngài", "kính trọng tuyệt đối"),
-            "betrayed": _rule("betrayed", "ta", "ngươi / Đường chưởng môn", "ông ta", "lạnh nhạt xa cách"),
+            "betrayed": _rule(
+                "betrayed", "ta", "ngươi / Đường chưởng môn", "ông ta", "lạnh nhạt xa cách"
+            ),
         },
     )
     add_pair(
@@ -200,7 +202,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "player",
         _rule("default", "ta", "ngươi", "hắn", "nghiêm nghị, trầm ổn"),
         {
-            "master": _rule("master", "vi sư / ta", "ngươi / Triệu Hoạt", "hắn", "khích lệ nhưng điềm tĩnh"),
+            "master": _rule(
+                "master", "vi sư / ta", "ngươi / Triệu Hoạt", "hắn", "khích lệ nhưng điềm tĩnh"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "nghịch đồ", "lạnh lùng uy áp"),
             "betrayed": _rule("betrayed", "ta", "ngươi", "kẻ phản bội", "đau đáu thất vọng"),
         },
@@ -244,7 +248,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "player",
         _rule("default", "ta", "ngươi / sư đệ", "hắn", "lạnh lùng, mỉa mai nhưng ngầm bảo vệ"),
         {
-            "friend": _rule("friend", "ta / huynh", "sư đệ / ngươi", "hắn", "khẩu xà tâm phật, tin cậy"),
+            "friend": _rule(
+                "friend", "ta / huynh", "sư đệ / ngươi", "hắn", "khẩu xà tâm phật, tin cậy"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "tên xấu xí kia", "châm chọc gay gắt"),
             "betrayed": _rule("betrayed", "ta", "ngươi", "hắn", "tuyệt tình, cay độc"),
         },
@@ -256,7 +262,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "brother3",
         _rule("default", "đệ", "tam sư huynh", "tam sư huynh", "ngay ngắn, tôn trọng"),
         {
-            "friend": _rule("friend", "đệ", "tam sư huynh", "huynh ấy", "chân thành kề vai sát cánh"),
+            "friend": _rule(
+                "friend", "đệ", "tam sư huynh", "huynh ấy", "chân thành kề vai sát cánh"
+            ),
             "betrayed": _rule("betrayed", "ta", "ngươi", "hắn", "xa cách nặng nề"),
         },
     )
@@ -265,7 +273,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "player",
         _rule("default", "ta", "sư đệ / ngươi", "sư đệ", "nghiêm chỉnh, trách nhiệm"),
         {
-            "friend": _rule("friend", "huynh / ta", "sư đệ / Triệu sư đệ", "đệ ấy", "ôn hòa, tin tưởng"),
+            "friend": _rule(
+                "friend", "huynh / ta", "sư đệ / Triệu sư đệ", "đệ ấy", "ôn hòa, tin tưởng"
+            ),
             "master": _rule("master", "ta", "sư đệ / ngươi", "hắn", "cương vị quyền chưởng môn"),
             "betrayed": _rule("betrayed", "ta", "ngươi", "hắn", "nghiêm khắc lạnh nhạt"),
         },
@@ -284,7 +294,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "brother4",
         "player",
-        _rule("default", "huynh / ta", "sư đệ / Triệu sư đệ", "sư đệ", "lanh lợi, nửa đùa nửa thật"),
+        _rule(
+            "default", "huynh / ta", "sư đệ / Triệu sư đệ", "sư đệ", "lanh lợi, nửa đùa nửa thật"
+        ),
         {
             "friend": _rule("friend", "huynh", "tiểu Hoạt / sư đệ", "hắn", "hết lòng giúp đỡ"),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "tính toán lạnh nhạt"),
@@ -296,11 +308,19 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         add_pair(
             "player",
             sis_id,
-            _rule("default", "sư huynh / ta", "tiểu sư muội", "tiểu sư muội", "dịu dàng, trân trọng"),
+            _rule(
+                "default", "sư huynh / ta", "tiểu sư muội", "tiểu sư muội", "dịu dàng, trân trọng"
+            ),
             {
-                "friend": _rule("friend", "sư huynh", "tiểu sư muội / Mặc Linh", "muội ấy", "ấm áp thân cận"),
-                "lover": _rule("lover", "huynh / ta", "muội / Mặc Linh / nàng", "nàng", "thâm tình sâu nặng"),
-                "betrayed": _rule("betrayed", "ta", "muội / cô nương", "nàng ta", "đau xót xa cách"),
+                "friend": _rule(
+                    "friend", "sư huynh", "tiểu sư muội / Mặc Linh", "muội ấy", "ấm áp thân cận"
+                ),
+                "lover": _rule(
+                    "lover", "huynh / ta", "muội / Mặc Linh / nàng", "nàng", "thâm tình sâu nặng"
+                ),
+                "betrayed": _rule(
+                    "betrayed", "ta", "muội / cô nương", "nàng ta", "đau xót xa cách"
+                ),
                 "enemy": _rule("enemy", "ta", "ngươi", "nàng ta", "bi thương đối đầu"),
             },
         )
@@ -310,7 +330,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
             _rule("default", "muội", "sư huynh", "sư huynh", "ít lời, điềm đạm, thân quen"),
             {
                 "friend": _rule("friend", "muội", "sư huynh", "huynh ấy", "nhẹ nhàng ỷ lại"),
-                "lover": _rule("lover", "muội / thiếp", "sư huynh / chàng", "chàng", "dịu dàng gắn bó"),
+                "lover": _rule(
+                    "lover", "muội / thiếp", "sư huynh / chàng", "chàng", "dịu dàng gắn bó"
+                ),
                 "betrayed": _rule("betrayed", "ta", "ngươi", "hắn", "lạnh lẽo vô cảm"),
                 "enemy": _rule("enemy", "ta", "ngươi", "hắn", "cắt đứt ân tình"),
             },
@@ -333,7 +355,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         _rule("default", "ta", "công tử / ngươi", "hắn", "bí ẩn, thong dong"),
         {
             "friend": _rule("friend", "ta", "Triệu công tử", "chàng", "ưu ái ngầm"),
-            "lover": _rule("lover", "thiếp / ta", "chàng / Triệu lang", "chàng", "trìu mến dịu dàng"),
+            "lover": _rule(
+                "lover", "thiếp / ta", "chàng / Triệu lang", "chàng", "trìu mến dịu dàng"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "lạnh lùng vô tình"),
         },
     )
@@ -344,18 +368,28 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "girl2",
         _rule("default", "tại hạ / ta", "Diệp cô nương / cô nương", "nàng", "lễ độ, ân cần"),
         {
-            "friend": _rule("friend", "ta / huynh", "Vân Thường / Diệp cô nương", "nàng", "chăm sóc chân thành"),
-            "lover": _rule("lover", "huynh / ta", "Vân Thường / muội / nàng", "nàng", "yêu thương nâng niu"),
+            "friend": _rule(
+                "friend", "ta / huynh", "Vân Thường / Diệp cô nương", "nàng", "chăm sóc chân thành"
+            ),
+            "lover": _rule(
+                "lover", "huynh / ta", "Vân Thường / muội / nàng", "nàng", "yêu thương nâng niu"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "nàng ta", "lạnh nhạt"),
         },
     )
     add_pair(
         "girl2",
         "player",
-        _rule("default", "tiểu nữ / muội", "Triệu công tử / đại ca", "công tử", "nhã nhặn, dịu dàng"),
+        _rule(
+            "default", "tiểu nữ / muội", "Triệu công tử / đại ca", "công tử", "nhã nhặn, dịu dàng"
+        ),
         {
-            "friend": _rule("friend", "muội", "Triệu đại ca / Triệu công tử", "huynh ấy", "tin cậy thân thương"),
-            "lover": _rule("lover", "muội / thiếp", "Triệu đại ca / chàng", "chàng", "ngọt ngào gắn bó"),
+            "friend": _rule(
+                "friend", "muội", "Triệu đại ca / Triệu công tử", "huynh ấy", "tin cậy thân thương"
+            ),
+            "lover": _rule(
+                "lover", "muội / thiếp", "Triệu đại ca / chàng", "chàng", "ngọt ngào gắn bó"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "tổn thương xa lánh"),
         },
     )
@@ -364,9 +398,13 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "girl4",
-        _rule("default", "tại hạ / ta", "Long cô nương / cô nương", "nàng", "khách sáo xen kính nể"),
+        _rule(
+            "default", "tại hạ / ta", "Long cô nương / cô nương", "nàng", "khách sáo xen kính nể"
+        ),
         {
-            "friend": _rule("friend", "ta", "Long cô nương / Tương tỷ", "nàng", "thoải mái thân tình"),
+            "friend": _rule(
+                "friend", "ta", "Long cô nương / Tương tỷ", "nàng", "thoải mái thân tình"
+            ),
             "lover": _rule("lover", "ta", "nàng / Long Tương", "nàng", "chân thành nồng ấm"),
             "enemy": _rule("enemy", "ta", "ngươi", "nàng", "kiêng dè đối đầu"),
         },
@@ -377,7 +415,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         _rule("default", "ta / cô nương", "ngươi / Triệu Hoạt", "hắn", "bộc trực, phóng khoáng"),
         {
             "friend": _rule("friend", "ta", "Triệu Hoạt / ngươi", "hắn", "hào sảng coi trọng"),
-            "lover": _rule("lover", "ta / thiếp", "ngươi / chàng", "chàng", "thẳng thắn mà dịu dàng"),
+            "lover": _rule(
+                "lover", "ta / thiếp", "ngươi / chàng", "chàng", "thẳng thắn mà dịu dàng"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "lẫm liệt thị uy"),
         },
     )
@@ -386,10 +426,20 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "girl5",
-        _rule("default", "ta / tại hạ", "Ngu cô nương / cô nương", "nàng", "vừa đề phòng vừa thân quen"),
+        _rule(
+            "default",
+            "ta / tại hạ",
+            "Ngu cô nương / cô nương",
+            "nàng",
+            "vừa đề phòng vừa thân quen",
+        ),
         {
-            "friend": _rule("friend", "ta / huynh", "Tiểu Mai / muội", "nàng", "chiều chuộng dung túng"),
-            "lover": _rule("lover", "huynh / ta", "Tiểu Mai / muội / nàng", "nàng", "yêu thương sâu đậm"),
+            "friend": _rule(
+                "friend", "ta / huynh", "Tiểu Mai / muội", "nàng", "chiều chuộng dung túng"
+            ),
+            "lover": _rule(
+                "lover", "huynh / ta", "Tiểu Mai / muội / nàng", "nàng", "yêu thương sâu đậm"
+            ),
             "betrayed": _rule("betrayed", "ta", "ngươi", "ả", "đau đớn oán hận"),
             "enemy": _rule("enemy", "ta", "ngươi", "nàng ta", "cảnh giác tuyệt đối"),
         },
@@ -397,9 +447,13 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "girl5",
         "player",
-        _rule("default", "muội / ta", "Triệu sư huynh / ngươi", "huynh ấy", "tinh nghịch, lém lỉnh"),
+        _rule(
+            "default", "muội / ta", "Triệu sư huynh / ngươi", "huynh ấy", "tinh nghịch, lém lỉnh"
+        ),
         {
-            "friend": _rule("friend", "muội", "Triệu sư huynh / ca ca", "huynh ấy", "quấn quýt tinh quái"),
+            "friend": _rule(
+                "friend", "muội", "Triệu sư huynh / ca ca", "huynh ấy", "quấn quýt tinh quái"
+            ),
             "lover": _rule("lover", "muội / thiếp", "ca ca / chàng", "chàng", "nũng nịu si tình"),
             "betrayed": _rule("betrayed", "ta", "ngươi", "hắn", "lạnh lẽo tàn nhẫn"),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "châm chọc tàn độc"),
@@ -414,7 +468,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         {
             "disciple": _rule("disciple", "đệ tử", "sư phụ", "sư phụ", "cung kính hết mực"),
             "friend": _rule("friend", "đệ tử", "sư phụ", "nàng", "gần gũi thấu hiểu"),
-            "lover": _rule("lover", "đệ tử / ta", "sư phụ / nàng", "nàng", "sư đồ luyến, vừa kính vừa yêu"),
+            "lover": _rule(
+                "lover", "đệ tử / ta", "sư phụ / nàng", "nàng", "sư đồ luyến, vừa kính vừa yêu"
+            ),
             "betrayed": _rule("betrayed", "ta", "ngươi", "nàng ta", "đau thương đoạn tuyệt"),
             "enemy": _rule("enemy", "ta", "ngươi", "nàng ta", "sinh tử đối đầu"),
         },
@@ -424,8 +480,12 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         "player",
         _rule("default", "vi sư / ta", "ngươi / đồ nhi", "hắn", "cao ngạo, lạnh lùng"),
         {
-            "master": _rule("master", "vi sư", "đồ nhi / ngươi", "hắn", "nghiêm khắc nhưng bao bọc"),
-            "lover": _rule("lover", "ta / vi sư", "ngươi / chàng", "chàng", "ngoài lạnh trong nóng, chung tình"),
+            "master": _rule(
+                "master", "vi sư", "đồ nhi / ngươi", "hắn", "nghiêm khắc nhưng bao bọc"
+            ),
+            "lover": _rule(
+                "lover", "ta / vi sư", "ngươi / chàng", "chàng", "ngoài lạnh trong nóng, chung tình"
+            ),
             "betrayed": _rule("betrayed", "ta", "ngươi", "kẻ phụ bạc", "oán hận tột độ"),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "sát khí bức người"),
         },
@@ -435,7 +495,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "girl7",
-        _rule("default", "tại hạ / ta", "Úc cô nương / cô nương", "nàng", "hơi dè chừng vì tinh quái"),
+        _rule(
+            "default", "tại hạ / ta", "Úc cô nương / cô nương", "nàng", "hơi dè chừng vì tinh quái"
+        ),
         {
             "friend": _rule("friend", "ta", "Úc cô nương / Úc Trúc", "nàng", "thoải mái tin tưởng"),
             "lover": _rule("lover", "ta", "nàng / Úc Trúc", "nàng", "chân thành nâng niu"),
@@ -459,7 +521,13 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "girl8",
-        _rule("default", "tại hạ / ta", "Ngụy chưởng môn / Ngụy cô nương", "nàng", "kính trọng, lễ nhã"),
+        _rule(
+            "default",
+            "tại hạ / ta",
+            "Ngụy chưởng môn / Ngụy cô nương",
+            "nàng",
+            "kính trọng, lễ nhã",
+        ),
         {
             "friend": _rule("friend", "ta", "Ngụy cô nương / A Cúc", "nàng", "tri kỷ đồng điệu"),
             "lover": _rule("lover", "ta", "nàng / Ngụy Cúc", "nàng", "tao nhã, tình thâm"),
@@ -472,7 +540,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
         _rule("default", "ta", "Triệu công tử / Triệu thiếu hiệp", "công tử", "điềm đạm, nho nhã"),
         {
             "friend": _rule("friend", "ta", "Triệu Hoạt / Triệu công tử", "hắn", "ôn hòa thân cận"),
-            "lover": _rule("lover", "thiếp / ta", "chàng / Triệu lang", "chàng", "dịu dàng thục nữ"),
+            "lover": _rule(
+                "lover", "thiếp / ta", "chàng / Triệu lang", "chàng", "dịu dàng thục nữ"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "nghiêm khắc lạnh nhạt"),
         },
     )
@@ -481,9 +551,17 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "girl9",
-        _rule("default", "tại hạ / ta", "Thượng Quan cô nương / tiểu thư", "nàng", "lễ độ, hơi nể nang"),
+        _rule(
+            "default",
+            "tại hạ / ta",
+            "Thượng Quan cô nương / tiểu thư",
+            "nàng",
+            "lễ độ, hơi nể nang",
+        ),
         {
-            "friend": _rule("friend", "ta", "Thượng Quan cô nương / Huỳnh nhi", "nàng", "thẳng thắn thân tình"),
+            "friend": _rule(
+                "friend", "ta", "Thượng Quan cô nương / Huỳnh nhi", "nàng", "thẳng thắn thân tình"
+            ),
             "lover": _rule("lover", "ta", "nàng / Huỳnh nhi", "nàng", "ân cần gắn bó"),
             "enemy": _rule("enemy", "ta", "ngươi", "nàng ta", "lạnh nhạt đối đầu"),
         },
@@ -503,25 +581,47 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "player",
         "special3",
-        _rule("default", "tại hạ", "Diệp huynh / Diệp đại hiệp", "Diệp huynh", "kính trọng, nghĩa khí"),
+        _rule(
+            "default", "tại hạ", "Diệp huynh / Diệp đại hiệp", "Diệp huynh", "kính trọng, nghĩa khí"
+        ),
         {
-            "friend": _rule("friend", "ta / đệ", "Diệp đại ca / Diệp huynh", "huynh ấy", "tin tưởng như huynh đệ"),
+            "friend": _rule(
+                "friend",
+                "ta / đệ",
+                "Diệp đại ca / Diệp huynh",
+                "huynh ấy",
+                "tin tưởng như huynh đệ",
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "đối địch"),
         },
     )
     add_pair(
         "special3",
         "player",
-        _rule("default", "tại hạ / ta", "Triệu huynh / Triệu thiếu hiệp", "Triệu huynh", "ôn hòa, trọng nghĩa"),
+        _rule(
+            "default",
+            "tại hạ / ta",
+            "Triệu huynh / Triệu thiếu hiệp",
+            "Triệu huynh",
+            "ôn hòa, trọng nghĩa",
+        ),
         {
-            "friend": _rule("friend", "huynh / ta", "Triệu hiền đệ / Triệu huynh", "hắn", "thân tình trân trọng"),
+            "friend": _rule(
+                "friend", "huynh / ta", "Triệu hiền đệ / Triệu huynh", "hắn", "thân tình trân trọng"
+            ),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "lạnh lùng nghiêm nghị"),
         },
     )
     add_pair(
         "player",
         "special999",
-        _rule("default", "tại hạ / ta", "Thụy công tử / công tử", "hắn", "khiêm nhường nhưng cảnh giác"),
+        _rule(
+            "default",
+            "tại hạ / ta",
+            "Thụy công tử / công tử",
+            "hắn",
+            "khiêm nhường nhưng cảnh giác",
+        ),
         {
             "friend": _rule("friend", "ta", "Thụy huynh", "hắn", "tương kính"),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "quyết liệt sinh tử"),
@@ -530,7 +630,9 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "special999",
         "player",
-        _rule("default", "tại hạ / ta", "Triệu huynh / ngươi", "hắn", "lịch thiệp, sâu không lường"),
+        _rule(
+            "default", "tại hạ / ta", "Triệu huynh / ngươi", "hắn", "lịch thiệp, sâu không lường"
+        ),
         {
             "friend": _rule("friend", "ta", "Triệu huynh", "hắn", "tao nhã thân thiện"),
             "enemy": _rule("enemy", "ta", "ngươi", "hắn", "lạnh lùng uy áp"),
@@ -570,12 +672,20 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "brother2",
         "brother1",
-        _rule("default", "đệ / ta", "đại sư huynh", "đại sư huynh", "khẩu xà tâm phật nhưng kính trọng"),
+        _rule(
+            "default",
+            "đệ / ta",
+            "đại sư huynh",
+            "đại sư huynh",
+            "khẩu xà tâm phật nhưng kính trọng",
+        ),
     )
     add_pair(
         "brother2",
         "sister1",
-        _rule("default", "nhị sư huynh / ta", "tiểu sư muội", "tiểu sư muội", "ôn tồn cưng chiều ngầm"),
+        _rule(
+            "default", "nhị sư huynh / ta", "tiểu sư muội", "tiểu sư muội", "ôn tồn cưng chiều ngầm"
+        ),
     )
     add_pair(
         "sister1",
@@ -595,7 +705,13 @@ def _curated_pair_specs() -> dict[tuple[str, str], tuple[PronounRule, dict[str, 
     add_pair(
         "special3",
         "girl2",
-        _rule("default", "ca / huynh", "Vân Thường / muội", "muội ấy", "huynh trưởng thương em hết mực"),
+        _rule(
+            "default",
+            "ca / huynh",
+            "Vân Thường / muội",
+            "muội ấy",
+            "huynh trưởng thương em hết mực",
+        ),
     )
     add_pair(
         "girl2",
@@ -615,7 +731,9 @@ def _default_rule_for_pair(
     lst_info = characters.get(listener_id)
 
     if listener_id == "master" or (lst_info and "掌门" in lst_info.zh_title):
-        return _rule("default", "vãn bối / tại hạ", "tiền bối / chưởng môn", "tiền bối", "cung kính")
+        return _rule(
+            "default", "vãn bối / tại hạ", "tiền bối / chưởng môn", "tiền bối", "cung kính"
+        )
     if speaker_id == "master" or (spk_info and "掌门" in spk_info.zh_title):
         return _rule("default", "ta / bản tọa", "ngươi / các hạ", "hắn", "uy nghiêm bề trên")
     if speaker_id.startswith("trainee") and listener_id in (

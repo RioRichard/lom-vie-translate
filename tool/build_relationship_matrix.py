@@ -76,21 +76,25 @@ async def enrich_matrix_with_llm(
                 bucket = sample_lines_by_pair.setdefault(pair_id, [])
                 if len(bucket) < 3:
                     zh = story_texts.get(line.key, "") if story_texts else ""
-                    snippet = f"[{script_id}] {line.key}: {zh}" if zh else f"[{script_id}] {line.key}"
+                    snippet = (
+                        f"[{script_id}] {line.key}: {zh}" if zh else f"[{script_id}] {line.key}"
+                    )
                     bucket.append(snippet)
 
     candidates = [
-        (pair_id, pair)
-        for pair_id, pair in matrix.pairs.items()
-        if pair.interaction_count > 0
+        (pair_id, pair) for pair_id, pair in matrix.pairs.items() if pair.interaction_count > 0
     ][: max(0, max_pairs)]
 
     enriched = 0
     for pair_id, pair in candidates:
         spk = flowchart.characters.get(pair.speaker_id)
         lst = flowchart.characters.get(pair.listener_id)
-        spk_desc = f"{pair.speaker_id} ({spk.zh_name if spk else ''} / {spk.vi_name if spk else ''})"
-        lst_desc = f"{pair.listener_id} ({lst.zh_name if lst else ''} / {lst.vi_name if lst else ''})"
+        spk_desc = (
+            f"{pair.speaker_id} ({spk.zh_name if spk else ''} / {spk.vi_name if spk else ''})"
+        )
+        lst_desc = (
+            f"{pair.listener_id} ({lst.zh_name if lst else ''} / {lst.vi_name if lst else ''})"
+        )
         samples = "\n".join(sample_lines_by_pair.get(pair_id, [])[:3]) or "(no samples)"
 
         prompt = (
@@ -184,7 +188,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="Maximum number of top interacting pairs to enrich when --enrich-with-llm is set.",
     )
-    parser.add_argument("--provider", default=None, help="Override primary provider for LLM enrichment.")
+    parser.add_argument(
+        "--provider", default=None, help="Override primary provider for LLM enrichment."
+    )
     parser.add_argument("--tier", default=None, help="Override primary tier for LLM enrichment.")
     parser.add_argument("--model", default=None, help="Override primary model for LLM enrichment.")
     return parser

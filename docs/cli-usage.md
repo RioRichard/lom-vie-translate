@@ -8,6 +8,8 @@ First-time setup:
 uv sync --group dev
 cp .env.template .env
 cp config.toml.template config.toml
+.venv/bin/pre-commit install --install-hooks
+.venv/bin/pre-commit install --hook-type commit-msg
 ```
 
 ---
@@ -189,7 +191,9 @@ Verified directly against `build_parser()` in `src/main.py`:
 
 ---
 
-## Utility Scripts Reference (`tool/`)
+## User Utility Scripts Reference (`tool/`)
+
+`tool/` contains 10 user/CLI utilities plus a developer guardrail script (`tool/dev_checks.py`, documented separately below).
 
 > **Important Flag-Style Note**: The 6 modern tools (`unpack_game`, `patch_game`, `build_story_flowchart`, `build_relationship_matrix`, `improve_glossary`, `translation_mapper`) plus `convert_translation_details.py` use **hyphenated** flags (`--input-file`, `--mortal-data-dir`). The 3 legacy folder scripts (`create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`) use **underscored** flags (`--src_folder`, `--dst_base_folder`). Exact flag names are verified below.
 
@@ -398,6 +402,25 @@ Inspects input JSON entries (`entries.Array` or direct `entries` list) alongside
     --input-dir Resource/LeanLocalJson \
     --glossary-file Resource/glossary/glossary.json
 ```
+
+---
+
+## Developer Guardrail Script (`tool/dev_checks.py`)
+
+Not a console script; used by `.pre-commit-config.yaml` hooks and can be run manually. All checks exit `0` on success and `1` with diagnostics on stderr.
+
+| Subcommand | Invocation | Purpose |
+| --- | --- | --- |
+| `commit-msg <file>` | `.venv/bin/python tool/dev_checks.py commit-msg .git/COMMIT_EDITMSG` | Validates Conventional Commit subjects (`<type>(<optional-scope>): <lowercase summary>`, `<= 72` chars, no trailing period) while permitting Git `Merge ...` / `Revert "..."` subjects. |
+| `hygiene` | `.venv/bin/python tool/dev_checks.py hygiene` | Inspects staged paths (`git diff --cached`) and blocks `.env`, `config.toml`, cache/virtualenv directories, `logs/`, `Resource/`, `testcase/`, output directories, `old_code/`, and `.bak`/bytecode artifacts. |
+| `doc-links` | `.venv/bin/python tool/dev_checks.py doc-links [--root .]` | Verifies every relative markdown link in `README.md`, `AGENTS.md`, `docs/**/*.md`, and `research/**/*.md` resolves to an existing file. |
+
+```bash
+.venv/bin/python tool/dev_checks.py doc-links
+.venv/bin/python -m tool.dev_checks commit-msg /path/to/commit-message.txt
+```
+
+Pre-commit hooks (`.pre-commit-config.yaml`) additionally run `ruff check --fix`, `ruff format`, `mypy`, and full `pytest`; CI (`.github/workflows/ci.yml`) runs format check, lint, `mypy`, and `pytest -v`.
 
 ---
 

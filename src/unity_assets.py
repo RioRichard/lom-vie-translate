@@ -13,15 +13,10 @@ from typing import Any
 from src.utils import parse_json_entries
 
 LEAN_CSV_SIG = (
-    b"\x03\x00\x00\x00 = \x00"
-    b"\x02\x00\x00\x00\\n\x00\x00"
-    b"\x04\x00\x00\x00 // "
-    b"\x00\x00\x00\x00"
+    b"\x03\x00\x00\x00 = \x00\x02\x00\x00\x00\\n\x00\x00\x04\x00\x00\x00 // \x00\x00\x00\x00"
 )
 
-_ASSET_FILENAME_RE = re.compile(
-    r"^(level\d+|sharedassets\d+\.assets|resources\.assets)_0*(\d+)"
-)
+_ASSET_FILENAME_RE = re.compile(r"^(level\d+|sharedassets\d+\.assets|resources\.assets)_0*(\d+)")
 _CATEGORY_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_]+")
 _SKIP_ASSET_SUFFIXES = (".resS", ".bak", ".resource", ".meta", ".txt", ".json")
 
@@ -143,9 +138,7 @@ def parse_serialized_file(source: bytes | bytearray | memoryview | str | Path) -
     if type_count < 0:
         raise ValueError(f"Invalid SerializedFile type_count: {type_count}")
     if has_type_tree != 0:
-        raise ValueError(
-            f"Unsupported SerializedFile has_type_tree={has_type_tree} (expected 0)"
-        )
+        raise ValueError(f"Unsupported SerializedFile has_type_tree={has_type_tree} (expected 0)")
 
     types: list[SerializedType] = []
     for _ in range(type_count):
@@ -787,9 +780,7 @@ def build_patched_assets(
     for asset_name in sorted(updates_by_asset):
         src_asset_path = _resolve_clean_asset_path(mortal_dir, asset_name)
         if src_asset_path is None:
-            raise FileNotFoundError(
-                f"Source asset '{asset_name}' not found in {mortal_dir}"
-            )
+            raise FileNotFoundError(f"Source asset '{asset_name}' not found in {mortal_dir}")
         sf = parse_serialized_file(src_asset_path)
         rebuilt_bytes, obj_count, entry_count = _rebuild_serialized_file(
             sf, updates_by_asset[asset_name]

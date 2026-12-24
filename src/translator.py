@@ -167,9 +167,7 @@ class TranslationEngine:
                         f"no API keys found in env var '{route.api_key_env}'."
                     )
                     if last_error is None:
-                        last_error = (
-                            f"Route '{route.route_label}' requires API keys in '{route.api_key_env}'."
-                        )
+                        last_error = f"Route '{route.route_label}' requires API keys in '{route.api_key_env}'."
                     continue
 
                 attempted_any_route = True

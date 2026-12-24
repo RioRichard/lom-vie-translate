@@ -25,6 +25,10 @@ uv sync --group dev
 # Create local secrets and routing configuration (both are gitignored)
 cp .env.template .env
 cp config.toml.template config.toml
+
+# Install local Git hooks (Ruff, mypy, pytest, doc links, hygiene, commit-msg)
+.venv/bin/pre-commit install --install-hooks
+.venv/bin/pre-commit install --hook-type commit-msg
 ```
 
 Add your API keys (comma-separated per tier for rotation) to `.env`, or leave `LOCAL_OPENAI_API_KEYS` blank for keyless local servers (LM Studio / llama.cpp / vLLM). See [`docs/configuration.md`](./docs/configuration.md) for all provider and routing options.
@@ -68,9 +72,12 @@ Add your API keys (comma-separated per tier for rotation) to `.env`, or leave `L
 .venv/bin/lom-translate -c config.toml -m improve -id Resource/LeanLocalJson -rd raw_translations \
     -od improved_output --provider gemini --tier free --model gemma-3-27b
 
-# Verify lint and test suite (strictly inside .venv)
+# Verify formatting, lint, types, tests, and local hooks (strictly inside .venv)
+.venv/bin/ruff format --check .
 .venv/bin/ruff check .
+.venv/bin/mypy
 .venv/bin/pytest -v
+.venv/bin/pre-commit run --all-files
 ```
 
 > **Pre-Configured Providers:** `config.toml.template` ships local-first with `local_openai` (LM Studio `:1234`, llama.cpp `:8080`, vLLM `:8000`) and ordered fallbacks for `gemini` (`free` / `paid`) and `openrouter` (`free` / `paid`). Routes without configured API keys are skipped automatically. See [`docs/configuration.md`](./docs/configuration.md) and [`docs/cli-usage.md`](./docs/cli-usage.md) for all flags and utilities.
@@ -85,15 +92,16 @@ Browse the master index at [`docs/README.md`](./docs/README.md), or jump straigh
 | --- | --- | --- |
 | **Overview** | [`docs/README.md`](./docs/README.md) | Master documentation hub and suggested reading paths. |
 | **Users** | [`docs/features.md`](./docs/features.md) | Implemented v0.2.0 capabilities and Phased Improvement Roadmap (Phases 0–3). |
+| **Users** | [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) | Concrete v2 refactor backlog (M0 ready, M1 validation/auto-heal, M2 Aho-Corasick/atomic writes, M3 reliability/throughput) with acceptance criteria. |
 | **Users** | [`docs/configuration.md`](./docs/configuration.md) | Complete `.env` and `config.toml` schema, provider presets, and CLI route overrides. |
-| **Users** | [`docs/cli-usage.md`](./docs/cli-usage.md) | All `lom-translate` modes/flags, 6 installed console scripts, and 10 `tool/` scripts. |
+| **Users** | [`docs/cli-usage.md`](./docs/cli-usage.md) | All `lom-translate` modes/flags, 6 installed console scripts, 10 user `tool/` utilities, and developer guardrails. |
 | **Users** | [`docs/troubleshooting.md`](./docs/troubleshooting.md) | Common issues, rate limits, local server tips, `.bak` restore, and format caveats. |
 | **Architecture** | [`docs/architecture.md`](./docs/architecture.md) | Mermaid architecture diagrams, async pipeline, retry/fallback engine, and data schemas. |
 | **Architecture** | [`docs/modules.md`](./docs/modules.md) | Repository layout, dependency graph, and module map for `src/` and `tool/`. |
 | **Architecture** | [`docs/function-reference.md`](./docs/function-reference.md) | Detailed function-by-function walkthrough of algorithms and invariants. |
-| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, and full catalog of all 55 testcases. |
+| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, Ruff/mypy/pre-commit gates, and full catalog of all 69 tests (10 test files). |
 | **QA & Domain** | [`docs/game-text-integrity.md`](./docs/game-text-integrity.md) | UTF-8 rules, preserved *Legend of Mortal* markers, *xưng hô* tone, and Unity v22 invariants. |
-| **Contributors** | [`docs/contributing.md`](./docs/contributing.md) | Dev setup, Ruff/Python 3.12 standards, adding providers/tools/tests, and PR checklist. |
+| **Contributors** | [`docs/contributing.md`](./docs/contributing.md) | Dev setup, Ruff/mypy/Python 3.12 standards, adding providers/tools/tests, and PR checklist. |
 | **Contributors** | [`docs/agent-workflow.md`](./docs/agent-workflow.md) | AI/coding agent guardrails, 7-step workflow, pre-commit gates, and doc-sync matrix. |
 | **History** | [`docs/changelog.md`](./docs/changelog.md) | Full release and commit history from `0.1.x` through `0.2.0` and `[Unreleased]`. |
 
@@ -107,6 +115,8 @@ External translation studies, open-weight technique surveys, and model benchmark
 - [`research/prompt-language-guidance.md`](./research/prompt-language-guidance.md) — Prompt language architecture (VN-first hybrid) and drift prevention (EN, Dec 2026).
 - [`research/translation-techniques-openweight.md`](./research/translation-techniques-openweight.md) — Open-weight glossary injection, TM/RAG, context caching, and QE judges (EN, Dec 2026).
 - [`research/update-2026-12-newest-models.vi.md`](./research/update-2026-12-newest-models.vi.md) — *Cập nhật Nghiên cứu Dịch thuật bằng LLM — Tháng 12/2026* (Qwen 4, Gemma 4, Gemini 4 & Vietnamese focus; VI, Dec 2026).
+- [`research/update-2026-12-newest-models.md`](./research/update-2026-12-newest-models.md) — December 2026 newest-models update, English edition (EN, Dec 2026).
+- [`research/address-and-names-cn-en-jp-to-vn.md`](./research/address-and-names-cn-en-jp-to-vn.md) — Character address (*xưng hô*) matrices, register rules, and name-locking policies for CN/EN/JP → Vietnamese (EN, Dec 2026).
 
 ---
 

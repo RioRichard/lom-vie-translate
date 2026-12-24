@@ -56,9 +56,7 @@ async def improve_glossary_prompts(
         name = entry.get("Name", "") or original_text
 
         if not original_text or not raw_translation:
-            logger.warning(
-                f"Skipping entry due to missing original or translated text: {entry}"
-            )
+            logger.warning(f"Skipping entry due to missing original or translated text: {entry}")
             continue
 
         prompt = build_translation_prompt(

@@ -1,6 +1,6 @@
 # Function Reference
 
-This document provides a technical walkthrough of every module, key class, and function across `src/` (11 modules) and `tool/` (10 scripts) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
+This document provides a technical walkthrough of every module, key class, and function across `src/` (11 modules) and `tool/` (11 scripts: 10 user CLI utilities + 1 developer guardrail script) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
 
 For architectural diagrams and on-disk schemas, see [System Architecture](./architecture.md). For the repository layout and dependency graph, see [Modules & Repository Map](./modules.md).
 
@@ -31,6 +31,7 @@ For architectural diagrams and on-disk schemas, see [System Architecture](./arch
   19. [`tool/filter_languages.py`](#19-toolfilter_languagespy)
   20. [`tool/convert_translation_details.py`](#20-toolconvert_translation_detailspy)
   21. [`tool/translation_mapper.py`](#21-tooltranslation_mapperpy)
+  22. [`tool/dev_checks.py`](#22-tooldev_checkspy)
 
 ---
 
@@ -504,6 +505,14 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - **`map_translation_context(json_path, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Maps each entry to `{"original_text", "raw_translated_text", "glossary_matches"}` using `find_original_matches()`.
 - **`map_all_files(input_dir, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Runs `map_translation_context()` across sorted `input_dir/*.json`.
 - **`main(argv=None)`**: CLI (`-c/--config-file`, `--input-dir`, `--glossary-file`). When `--input-dir` is provided without `-c`, skips `load_config()` completely so the tool can run without a `config.toml`; otherwise loads `config.toml` for default `input_dir`, `glossary_dir`, and `glossary_file`. Prints mapped results per file to stdout.
+
+### 22. `tool/dev_checks.py`
+
+- **`validate_commit_message(message: str) -> list[str]`**: Extracts the first non-empty, non-comment line as the subject; accepts Git-generated `Merge ...` / `Revert "..."` subjects; otherwise enforces Conventional Commit format (`feat|fix|docs|refactor|test|chore|perf|style|build` with optional lowercase scope), subject `<= 72` characters, no trailing period, and a lowercase summary after `: `.
+- **`check_staged_paths(paths: list[str]) -> list[str]`**: Rejects staged `.env`, `config.toml`, virtualenv/cache paths (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`), local/generated artifact prefixes (`logs/`, `Resource/`, `testcase/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `patch_output/`, `old_code/`), and `.bak`/`.pyc`/`.pyo` files while allowing templates, source, tests, docs, research, `.github/`, and `.pre-commit-config.yaml`.
+- **`get_staged_files() -> list[str]`**: Runs `git diff --cached --name-only --diff-filter=ACMR` with UTF-8 decoding to list staged paths.
+- **`check_doc_links(root: Path | None = None) -> list[tuple[Path, str]]`**: Scans `README.md`, `AGENTS.md`, `docs/**/*.md`, and `research/**/*.md`, strips fenced/inline code, ignores external URLs/mailto/anchors, and verifies every relative link target exists on disk.
+- **`main(argv=None) -> int` / `main_cli(argv=None)`**: CLI with subcommands `commit-msg <file>`, `hygiene`, and `doc-links [--root .]`; prints diagnostics to stderr and returns `0` on success, `1` on violations. Used by `.pre-commit-config.yaml` (`commit-msg`, `hygiene`, `doc-links` hooks) and directly in CI/debugging.
 
 ---
 

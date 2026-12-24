@@ -112,10 +112,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             matrix = build_matrix_from_flowchart(flowchart, glossary_name_map=glossary_map)
             matrix_path = matrix.to_json_file(args.relationship_file)
             summary["relationship_file"] = str(matrix_path)
-            print(
-                f"Generated RelationshipMatrix at {matrix_path} "
-                f"(pairs={len(matrix.pairs)})"
-            )
+            print(f"Generated RelationshipMatrix at {matrix_path} (pairs={len(matrix.pairs)})")
 
     return summary
 

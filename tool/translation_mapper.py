@@ -29,9 +29,7 @@ def map_translation_context(
     for entry in entries:
         original_text = entry.get("value") or entry.get("Text", "")
         raw_translated_text = (
-            entry.get("TranslatedText")
-            or entry.get("translated")
-            or entry.get("Text", "")
+            entry.get("TranslatedText") or entry.get("translated") or entry.get("Text", "")
         )
         glossary_matches = find_original_matches(original_text, original_to_translated)
         mapped.append(

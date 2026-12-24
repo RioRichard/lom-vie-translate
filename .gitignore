@@ -68,3 +68,5 @@ old_code/
 !.env.template
 !config.toml.template
 !.python-version
+!.pre-commit-config.yaml
+!.github/

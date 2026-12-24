@@ -1,8 +1,8 @@
 # Testing & QA Guide
 
-This guide covers how to run the automated test and lint suites for `lom-vie-translate`, catalogs all 55 unit and integration tests across the 9 test modules, and documents the testing architecture and patterns used across `tests/`.
+This guide covers how to run the automated test, lint, type-check, and pre-commit suites for `lom-vie-translate`, catalogs all 69 collected tests (61 test functions) across the 10 test modules, and documents the testing architecture and patterns used across `tests/`.
 
-> **Strict Environment Rule:** Always execute `pytest` and `ruff` via `.venv/bin/...` or `uv run ...`. Never invoke system `python`, `python3`, or `pip` directly.
+> **Strict Environment Rule:** Always execute `pytest`, `ruff`, `mypy`, and `pre-commit` via `.venv/bin/...` or `uv run ...`. Never invoke system `python`, `python3`, or `pip` directly.
 
 ---
 
@@ -31,10 +31,24 @@ Ensure development dependencies are installed first (`uv sync --group dev`; see 
 # Run the Ruff linter (must exit 0 before every commit)
 .venv/bin/ruff check .
 
+# Check formatting (or format modified files with: .venv/bin/ruff format <files>)
+.venv/bin/ruff format --check .
+
+# Run the mypy type checker over src/ and tool/
+.venv/bin/mypy
+
+# Verify markdown links and developer guardrails
+.venv/bin/python tool/dev_checks.py doc-links
+
+# Run all configured local pre-commit hooks
+.venv/bin/pre-commit run --all-files
+
 # Equivalent execution via uv run
 uv run pytest -v
 uv run ruff check .
 ```
+
+CI (`.github/workflows/ci.yml`) runs `uv sync --group dev`, `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, and `.venv/bin/pytest -v` on pushes to `main` / `refactor/**` and pull requests.
 
 ### Pytest Configuration (`pyproject.toml`)
 
@@ -42,15 +56,16 @@ uv run ruff check .
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 ```
 
-Because `asyncio_mode = "auto"` is configured in `pyproject.toml`, `async def test_*` functions are automatically discovered and executed by `pytest-asyncio` without needing an explicit `@pytest.mark.asyncio` decorator.
+Because `asyncio_mode = "auto"` is configured in `pyproject.toml`, `async def test_*` functions are automatically discovered and executed by `pytest-asyncio` without needing an explicit `@pytest.mark.asyncio` decorator. `asyncio_default_fixture_loop_scope = "function"` keeps fixture loop scope explicit and silences the pytest-asyncio deprecation warning.
 
 ---
 
-## 2. Complete Testcase Catalog (9 Files, 55 Tests)
+## 2. Complete Testcase Catalog (10 Files, 61 Test Functions / 69 Collected Tests)
 
-All 55 tests below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required).
+All 69 collected tests across 61 test functions below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required). Numbered rows list test functions; `test_validate_commit_message_rejects_invalid_subjects` is parametrized over 9 cases, accounting for the difference between 61 functions and 69 collected tests.
 
 ### 2.1 `tests/test_config.py` (9 tests)
 
@@ -170,6 +185,19 @@ Validates Unity 2020.3.49f1 (SerializedFile v22) binary parsing, `LeanLanguageCS
 | 54 | `test_patch_game_cli_build_install_restore` | Exercises `tool.patch_game.main` across `--mode build --zip`, `--mode install -pd`, and `--mode restore`, confirming patched binary contents and byte-identical restoration. |
 | 55 | `test_install_from_json_dir_and_invalid_serialized_file` | Exercises direct `--mode install -jd` (building into a temp directory before installing), restores backup, and verifies `parse_serialized_file` rejects truncated headers (`too small`) and non-v22 versions (`Unsupported SerializedFile version: 21`). |
 
+### 2.10 `tests/test_dev_checks.py` (6 functions / 14 collected tests)
+
+Validates Conventional Commit message enforcement, staged-file secret/artifact hygiene, relative markdown link verification, and CLI exit codes in `tool/dev_checks.py`. `test_validate_commit_message_rejects_invalid_subjects` is parametrized over 9 invalid subjects, accounting for the 14 collected tests in this module.
+
+| # | Test Function | What It Verifies |
+| --- | --- | --- |
+| 56 | `test_validate_commit_message_accepts_conventional_commits` | Accepts all allowed Conventional Commit types with optional scopes, body/verification text, and Git-generated `Revert "..."` / `Merge ...` subjects. |
+| 57 | `test_validate_commit_message_rejects_invalid_subjects` | Rejects empty/comment-only messages, missing types/scopes, wrong case, trailing periods, over-72-character subjects, and invalid scope syntax across 9 parametrized cases. |
+| 58 | `test_check_staged_paths_blocks_secrets_and_artifacts` | Blocks staged `.env`, `config.toml`, virtualenv/cache directories, `logs/`, `Resource/`, `testcase/`, output directories, `old_code/`, and `.bak`/bytecode files while allowing templates, `src/`, `tool/`, `tests/`, `docs/`, `research/`, `.github/`, and `.pre-commit-config.yaml`. |
+| 59 | `test_check_doc_links_repo_is_clean` | Confirms all relative markdown links in `README.md`, `AGENTS.md`, `docs/*.md`, and `research/*.md` resolve to existing files. |
+| 60 | `test_check_doc_links_detects_broken_relative_link` | Verifies broken relative links are reported while external URLs, anchors, fenced code blocks, and inline code snippets are ignored. |
+| 61 | `test_dev_checks_cli_exit_codes` | Exercises `commit-msg`, `hygiene`, and `doc-links` CLI paths for both success and failure exit codes and error output. |
+
 ---
 
 ## 3. Testing Architecture & Patterns
@@ -237,7 +265,7 @@ Before submitting a PR or ending an agent session (see [Agent Workflow](./agent-
 - [ ] Isolate `.env` and API key environment variables with `monkeypatch` (`delenv` / `setenv` / `load_dotenv`).
 - [ ] Reset `logger._file_handler` and use `monkeypatch.chdir(tmp_path)` whenever testing `main_async` or `enable_file_logging()`.
 - [ ] Cover both happy paths and failure/edge cases (e.g., `succeeded=False` cache non-pollution, anonymous character safeguards, invalid binary/config inputs, missing files).
-- [ ] Run `.venv/bin/ruff check .` and `.venv/bin/pytest -v` and confirm 0 warnings/errors and 100% passing tests.
+- [ ] Run `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` and confirm 0 errors, 100% passing tests (currently 69), and all pre-commit hooks pass.
 - [ ] Update the Testcase Catalog in this file (`docs/testing.md`) whenever tests are added, renamed, or removed.
 
 ---

@@ -125,7 +125,7 @@ Every `translate`/`improve` run produces:
 
 ## Phased Improvement Roadmap
 
-The roadmap tracks completed modernization work and upcoming enhancements informed by our internal translation research (see [Research Index](../research/README.md)).
+The roadmap tracks completed modernization work and upcoming enhancements informed by our internal translation research (see [Research Index](../research/README.md)). Concrete v2 milestones, reference implementations, and acceptance criteria live in [`v2-refactor-plan.md`](./v2-refactor-plan.md).
 
 ### Phase 0 — Core Modernization & Multi-Provider Engine *(Completed)*
 
@@ -135,12 +135,19 @@ The roadmap tracks completed modernization work and upcoming enhancements inform
 - Resolved critical bugs: multiline cache corruption, failed-translation cache pollution, direct-list `entries` crash in `improve` mode, JSON `dict`-format glossary missing `original_to_translated`, late `"Language"` key beyond byte 4096, `tool/improve_glossary.py` prompt/delay issues, lazy file logging, API key masking, and duplicate rule numbering in `improve` prompts.
 - Established the `pytest` + `pytest-asyncio` test suite and `ruff` quality gate (see [Testing & QA](./testing.md)).
 
+### Phase 0.5 — v2 Refactor Readiness & Developer Guardrails *(Completed)*
+
+- **Clean v2 Baseline & Backlog:** Started `refactor/v2-next` from `main` (`e04e0f8`), preserved the August–December 2026 research reports under [`research/`](../research/README.md), and specified M1–M3 (dual-tier validation, Aho-Corasick/atomic writes, reliability/throughput) with acceptance criteria in [`v2-refactor-plan.md`](./v2-refactor-plan.md).
+- **Type & Format Gates:** Added `mypy` (with the `pydantic.mypy` plugin) to dev dependencies, normalized all Python files to `ruff format` (excluding prose code fences under `docs/` and `research/`), and enforced type checks over `src/` and `tool/`.
+- **Local Pre-Commit Hooks & CI:** Added `.pre-commit-config.yaml` hooks for Ruff check/format, `mypy`, full `pytest`, markdown relative-link checking, staged-file secret/artifact hygiene, and Conventional Commit validation via [`tool/dev_checks.py`](../tool/dev_checks.py), plus `.github/workflows/ci.yml` repeating the hard gates.
+  - *Research/Workflow rationale*: Establishes repeatable automated QA and guarded commits before implementing M1–M3, complementing the automated post-generation QA loop in [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md).
+
 ### Phase 1 — Translation QA & Reliability *(Planned)*
 
-- **Automated Placeholder & Leftover-CJK Validator**: Validate translated outputs against source game markers (`[|]`, `[||]`, `{{0:N0}}`, `{title}`, `[{0}]`, etc.) and unexpected remaining CJK characters, triggering targeted auto-retry with corrective feedback on violations.
+- **Automated Placeholder & Leftover-CJK Validator**: Validate translated outputs against source game markers (`[|]`, `[||]`, `{{0:N0}}`, `{title}`, `[{0}]`, etc.) and unexpected remaining CJK characters, triggering targeted auto-retry with corrective feedback on violations. *(M1 in [`v2-refactor-plan.md`](./v2-refactor-plan.md): dual-tier validators, benign spacing auto-heal, and bounded corrective re-prompting.)*
   - *Research rationale*: Open-weight models (such as Qwen 4) can exhibit CJK script leakage (~1 in 7 outputs in independent evaluations), and automated post-generation QA + fallback retries are essential to prevent production defects — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md), [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md), and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
-- **Failed-Entries Report & Targeted Retry**: Export failed entries to `failed_entries.json` with error metadata and add a `--retry-failed` CLI workflow to reprocess only failed entries.
-- **Crash-Safe Incremental Checkpoint / Resume**: Periodically flush completed entries and files so interrupted multi-hour runs resume cleanly without re-calling the LLM.
+- **Failed-Entries Report & Targeted Retry**: Export failed entries to `failed_entries.json` with error metadata and add a `--retry-failed` CLI workflow to reprocess only failed entries. *(M3 in [`v2-refactor-plan.md`](./v2-refactor-plan.md).)*
+- **Crash-Safe Incremental Checkpoint / Resume**: Periodically flush completed entries and files so interrupted multi-hour runs resume cleanly without re-calling the LLM. *(M3 in [`v2-refactor-plan.md`](./v2-refactor-plan.md).)*
 
 ### Phase 2 — Translation Quality & Throughput *(Partially Completed)*
 
@@ -151,13 +158,13 @@ The roadmap tracks completed modernization work and upcoming enhancements inform
   - *Research rationale*: Prompt-level terminology injection raises terminology consistency to 95%+ in WMT26 evaluations — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
 - **Multi-Entry Batching** *(Planned)*: Batch short UI/item/skill strings into structured multi-item prompts (potentially paired with constrained JSON/grammar decoding on vLLM/local backends) to cut API overhead and boost throughput — see [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md).
 - **Category-Aware Task Routing** *(Planned)*: Route different entry categories (`Story/` vs `UI` / `LegendInfo`) to distinct `[tasks.*]` profiles (e.g., stronger literary model for `Story/`, faster/cheaper model for short UI labels) — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md) and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
-- **Fast Glossary Matching** *(Planned)*: Replace the linear substring scan in `find_original_matches` with an Aho-Corasick automaton or compiled regex matcher to speed up matching against large glossaries.
+- **Fast Glossary Matching** *(Planned)*: Replace the linear substring scan in `find_original_matches` with an Aho-Corasick automaton or compiled regex matcher to speed up matching against large glossaries. *(M2 in [`v2-refactor-plan.md`](./v2-refactor-plan.md), alongside shared atomic UTF-8/JSON writes.)*
 
 ### Phase 3 — Workflow & Developer Experience *(Planned)*
 
 - **Dry-Run Preview (`--dry-run`)**: Estimate cache hit rates, token volume, active routes, and projected cost without making LLM calls.
 - **Human Proofreading Diff Export**: Export side-by-side HTML/CSV diffs (`Original`, `Raw`, `Translated`, glossary highlights) for community editors, recognizing that human review is the dominant quality bottleneck in localization pipelines — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
-- **Optional Local Git `pre-commit` Hook**: Provide an opt-in local `pre-commit` configuration running `.venv/bin/ruff check .` and `.venv/bin/pytest`.
+- *Completed in Phase 0.5:* Local `pre-commit` hooks and CI now enforce formatting, lint, `mypy`, tests, doc links, staged-file hygiene, and Conventional Commit validation.
 
 ---
 

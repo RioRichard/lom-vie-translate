@@ -4,6 +4,7 @@ import asyncio
 import heapq
 import json
 import time
+from collections.abc import Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -63,9 +64,7 @@ def _order_script_items(
                 next(
                     (
                         order_by_key[v]
-                        for v in _key_variants(
-                            str(item[1].get("Name") or item[1].get("key") or "")
-                        )
+                        for v in _key_variants(str(item[1].get("Name") or item[1].get("key") or ""))
                         if v in order_by_key
                     ),
                     fallback_base + item[0],
@@ -291,9 +290,7 @@ async def process_entry(
     )
 
     line_end = time.time()
-    raw_translation = (
-        prompt_data.get("raw_translation") if isinstance(prompt_data, dict) else None
-    )
+    raw_translation = prompt_data.get("raw_translation") if isinstance(prompt_data, dict) else None
 
     if not result.succeeded:
         if run_stats is not None:
@@ -448,13 +445,11 @@ async def process_json_file(
                     _store_by_key(translated_by_key, entry_name, result_text)
 
         try:
-            coros = [
-                run_script_group(script_id, items)
-                for script_id, items in script_groups.items()
+            coros: list[Coroutine[Any, Any, Any]] = [
+                run_script_group(script_id, items) for script_id, items in script_groups.items()
             ]
             coros.extend(
-                run_single_entry(idx, entry, prompt)
-                for idx, entry, prompt in unmapped_items
+                run_single_entry(idx, entry, prompt) for idx, entry, prompt in unmapped_items
             )
             if coros:
                 await asyncio.gather(*coros)
@@ -462,8 +457,7 @@ async def process_json_file(
             pbar.close()
 
         final_translations = [
-            item if item is not None else entries_list[idx]
-            for idx, item in enumerate(translations)
+            item if item is not None else entries_list[idx] for idx, item in enumerate(translations)
         ]
 
         if is_array_format:
