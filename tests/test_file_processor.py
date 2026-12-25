@@ -17,8 +17,11 @@ from src.config import (
     ValidationConfig,
 )
 from src.file_processor import (
+    CHECKPOINT_FILENAME,
     FAILED_ENTRIES_FILENAME,
+    CheckpointManager,
     _process_and_store_results,
+    load_checkpoint_state,
     load_failed_entries_report,
     process_entry,
     process_json_file,
@@ -1552,3 +1555,584 @@ async def test_main_normal_run_writes_failed_report_and_clears_after_success(
     assert not report_path.exists()
     output_data = json.loads((output_dir / "json" / "sample.json").read_text(encoding="utf-8"))
     assert output_data["entries"] == [{"Name": "UI/Fail", "Text": "Thử lại"}]
+
+
+def _make_story_flowchart_stub():
+    line1 = SimpleNamespace(
+        key="Story/S1_L1",
+        line_type="dialogue",
+        speaker_id="player",
+        speaker_custom_name=None,
+        portrait_mood="",
+        listeners_on_stage=[],
+        branch_path="main",
+    )
+    line2 = SimpleNamespace(
+        key="Story/S1_L2",
+        line_type="dialogue",
+        speaker_id="player",
+        speaker_custom_name=None,
+        portrait_mood="",
+        listeners_on_stage=[],
+        branch_path="main",
+    )
+    script = SimpleNamespace(
+        script_id="S1",
+        title_zh="",
+        ending_ids=[],
+        lines=[line1, line2],
+    )
+
+    class StubFlowchart:
+        characters = {
+            "player": SimpleNamespace(vi_name="Triệu Hoạt", zh_name="赵活", zh_title=""),
+        }
+        scripts = {"S1": script}
+
+        def get_line_context(self, key: str, window: int = 4, lookahead: int = 1):
+            if key == "Story/S1_L1":
+                next_lines = [line2][:lookahead] if lookahead > 0 else []
+                return SimpleNamespace(
+                    script=script, line=line1, prev_lines=[], next_lines=next_lines
+                )
+            if key == "Story/S1_L2":
+                prev_lines = [line1][-window:] if window > 0 else []
+                return SimpleNamespace(
+                    script=script, line=line2, prev_lines=prev_lines, next_lines=[]
+                )
+            return None
+
+    return StubFlowchart()
+
+
+async def test_checkpoint_mid_file_interruption_resume_reuses_completed_entries(
+    tmp_path: Path,
+) -> None:
+    source_data = {
+        "Language": "ChineseSimplified",
+        "entries": {
+            "Array": [
+                {"Name": "Story/S1_L1", "Text": "师弟准备好了吗？"},
+                {"Name": "Story/S1_L2", "Text": "走吧。"},
+            ]
+        },
+    }
+    source_file = tmp_path / "story.json"
+    file_content = json.dumps(source_data, ensure_ascii=False)
+    source_file.write_text(file_content, encoding="utf-8")
+    flowchart = _make_story_flowchart_stub()
+    checkpoint_path = tmp_path / "state" / CHECKPOINT_FILENAME
+
+    first_calls: list[str] = []
+
+    async def interrupted_translate(**kwargs):
+        first_calls.append(kwargs["name"])
+        if len(first_calls) == 1:
+            return TranslationResult(text="Sư đệ chuẩn bị xong chưa?", succeeded=True)
+        raise asyncio.CancelledError()
+
+    interrupted_engine = MagicMock()
+    interrupted_engine.translate_text = AsyncMock(side_effect=interrupted_translate)
+    checkpoint = CheckpointManager(checkpoint_path, mode="translate", flush_interval=1)
+    run_stats = {
+        "from_cache": 0,
+        "from_glossary": 0,
+        "special_chars": 0,
+        "empty": 0,
+        "from_pairs": 0,
+        "failed": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+        "resumed": 0,
+    }
+
+    with pytest.raises(asyncio.CancelledError):
+        await process_json_file(
+            file_path=source_file,
+            file_content=file_content,
+            translated_file_content=None,
+            all_data_dict=[],
+            translation_pairs={},
+            engine=interrupted_engine,
+            mode="translate",
+            json_output_dir=tmp_path / "json_out",
+            run_stats=run_stats,
+            max_concurrent=1,
+            flowchart=flowchart,
+            dialogue_window=1,
+            checkpoint=checkpoint,
+        )
+
+    state = load_checkpoint_state(checkpoint_path, mode="translate")
+    assert state["Files"]["story.json"]["Completed"] is False
+    assert state["Files"]["story.json"]["Entries"] == {
+        "0": {
+            "Name": "Story/S1_L1",
+            "Original": "师弟准备好了吗？",
+            "Translated": "Sư đệ chuẩn bị xong chưa?",
+            "Contextual": True,
+        }
+    }
+    assert state["Cache"] == {
+        "Shared": {},
+        "Contextual": {
+            "story.json": {
+                "Story/S1_L1::师弟准备好了吗？": "Sư đệ chuẩn bị xong chưa?",
+            }
+        },
+    }
+    assert not (tmp_path / "json_out" / "story.json").exists()
+
+    resume_checkpoint = CheckpointManager(
+        checkpoint_path, mode="translate", resume=True, flush_interval=1
+    )
+    resume_calls: list[str] = []
+
+    async def resumed_translate(**kwargs):
+        resume_calls.append(kwargs["name"])
+        assert "Sư đệ chuẩn bị xong chưa?" in kwargs["prompt_data"]["prompt"]
+        return TranslationResult(text="Đi thôi, sư đệ!", succeeded=True)
+
+    resume_engine = MagicMock()
+    resume_engine.translate_text = AsyncMock(side_effect=resumed_translate)
+    resumed_details: list[dict] = []
+    resumed_pairs: dict[str, str] = {}
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=resumed_details,
+        translation_pairs=resumed_pairs,
+        engine=resume_engine,
+        mode="translate",
+        json_output_dir=tmp_path / "json_out",
+        run_stats=run_stats,
+        max_concurrent=1,
+        flowchart=flowchart,
+        dialogue_window=1,
+        checkpoint=resume_checkpoint,
+    )
+
+    assert resume_calls == ["Story/S1_L2"]
+    assert run_stats["resumed"] == 1
+    assert resumed_details == [
+        {
+            "Name": "Story/S1_L1",
+            "Original": "师弟准备好了吗？",
+            "Raw": None,
+            "Translated": "Sư đệ chuẩn bị xong chưa?",
+        },
+        {
+            "Name": "Story/S1_L2",
+            "Original": "走吧。",
+            "Raw": None,
+            "Translated": "Đi thôi, sư đệ!",
+        },
+    ]
+    assert resumed_pairs == {}
+    output_data = json.loads((tmp_path / "json_out" / "story.json").read_text(encoding="utf-8"))
+    assert output_data["entries"]["Array"] == [
+        {"Name": "Story/S1_L1", "Text": "Sư đệ chuẩn bị xong chưa?"},
+        {"Name": "Story/S1_L2", "Text": "Đi thôi, sư đệ!"},
+    ]
+    final_state = load_checkpoint_state(checkpoint_path, mode="translate")
+    assert final_state["Files"]["story.json"]["Completed"] is True
+    assert set(final_state["Files"]["story.json"]["Entries"]) == {"0", "1"}
+
+    # An uninterrupted run produces identical output, details, and pairs.
+    baseline_engine = MagicMock()
+    baseline_engine.translate_text = AsyncMock(
+        side_effect=[
+            TranslationResult(text="Sư đệ chuẩn bị xong chưa?", succeeded=True),
+            TranslationResult(text="Đi thôi, sư đệ!", succeeded=True),
+        ]
+    )
+    baseline_details: list[dict] = []
+    baseline_pairs: dict[str, str] = {}
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=baseline_details,
+        translation_pairs=baseline_pairs,
+        engine=baseline_engine,
+        mode="translate",
+        json_output_dir=tmp_path / "baseline_json",
+        run_stats=run_stats,
+        max_concurrent=1,
+        flowchart=flowchart,
+        dialogue_window=1,
+    )
+    assert resumed_details == baseline_details
+    assert resumed_pairs == baseline_pairs
+    assert output_data == json.loads(
+        (tmp_path / "baseline_json" / "story.json").read_text(encoding="utf-8")
+    )
+
+
+async def test_checkpoint_failed_entries_never_marked_completed_and_complete_file_skips(
+    tmp_path: Path,
+) -> None:
+    source_data = {
+        "Language": "ChineseSimplified",
+        "entries": {
+            "Array": [
+                {"Name": "UI/Ok", "Text": "确认"},
+                {"Name": "UI/Fail", "Text": "重试"},
+            ]
+        },
+    }
+    source_file = tmp_path / "sample.json"
+    file_content = json.dumps(source_data, ensure_ascii=False)
+    source_file.write_text(file_content, encoding="utf-8")
+    checkpoint_path = tmp_path / "state" / CHECKPOINT_FILENAME
+    output_dir = tmp_path / "json_out"
+
+    first_engine = MagicMock()
+    first_engine.translate_text = AsyncMock(
+        side_effect=[
+            TranslationResult(text="Xác nhận", succeeded=True),
+            TranslationResult(
+                text="重试", succeeded=False, error="route failed", last_route="local.t.m"
+            ),
+        ]
+    )
+    checkpoint = CheckpointManager(checkpoint_path, mode="translate", flush_interval=10)
+    failed_entries: list[dict] = []
+    run_stats = {
+        "from_cache": 0,
+        "from_glossary": 0,
+        "special_chars": 0,
+        "empty": 0,
+        "from_pairs": 0,
+        "failed": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+        "resumed": 0,
+    }
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs={},
+        engine=first_engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        run_stats=run_stats,
+        max_concurrent=1,
+        failed_entries=failed_entries,
+        checkpoint=checkpoint,
+    )
+
+    state = load_checkpoint_state(checkpoint_path, mode="translate")
+    file_state = state["Files"]["sample.json"]
+    assert file_state["Completed"] is False
+    assert file_state["Entries"] == {
+        "0": {
+            "Name": "UI/Ok",
+            "Original": "确认",
+            "Translated": "Xác nhận",
+            "Contextual": False,
+        }
+    }
+    assert state["Cache"]["Shared"] == {"确认": "Xác nhận"}
+    assert "重试" not in state["Cache"]["Shared"]
+    assert len(failed_entries) == 1
+    assert failed_entries[0]["Name"] == "UI/Fail"
+    assert checkpoint.has_errors is True
+
+    # Resume retries only the failed entry; the completed entry makes no LLM call.
+    resume_checkpoint = CheckpointManager(
+        checkpoint_path, mode="translate", resume=True, flush_interval=10
+    )
+    resume_engine = MagicMock()
+    resume_engine.translate_text = AsyncMock(
+        return_value=TranslationResult(text="Thử lại", succeeded=True)
+    )
+    resumed_details: list[dict] = []
+    resumed_pairs: dict[str, str] = {}
+    resumed_failures: list[dict] = []
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=resumed_details,
+        translation_pairs=resumed_pairs,
+        engine=resume_engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        run_stats=run_stats,
+        max_concurrent=1,
+        failed_entries=resumed_failures,
+        checkpoint=resume_checkpoint,
+    )
+    assert resume_engine.translate_text.await_count == 1
+    assert resume_engine.translate_text.await_args.kwargs["name"] == "UI/Fail"
+    assert resumed_failures == []
+    assert resumed_pairs == {"确认": "Xác nhận", "重试": "Thử lại"}
+    state_after_retry = load_checkpoint_state(checkpoint_path, mode="translate")
+    assert state_after_retry["Files"]["sample.json"]["Completed"] is True
+    assert state_after_retry["Cache"]["Shared"] == {"确认": "Xác nhận", "重试": "Thử lại"}
+    expected_output = json.loads((output_dir / "sample.json").read_text(encoding="utf-8"))
+    assert expected_output["entries"]["Array"] == [
+        {"Name": "UI/Ok", "Text": "Xác nhận"},
+        {"Name": "UI/Fail", "Text": "Thử lại"},
+    ]
+
+    # A fully completed file is skipped without any LLM calls.
+    skip_checkpoint = CheckpointManager(
+        checkpoint_path, mode="translate", resume=True, flush_interval=10
+    )
+    skip_engine = MagicMock()
+    skip_engine.translate_text = AsyncMock()
+    skip_details: list[dict] = []
+    skip_pairs: dict[str, str] = {}
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=skip_details,
+        translation_pairs=skip_pairs,
+        engine=skip_engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        run_stats=run_stats,
+        max_concurrent=1,
+        checkpoint=skip_checkpoint,
+    )
+    assert skip_engine.translate_text.await_count == 0
+    assert skip_details == resumed_details
+    assert skip_pairs == resumed_pairs
+    assert json.loads((output_dir / "sample.json").read_text(encoding="utf-8")) == expected_output
+
+
+async def test_checkpoint_missing_corrupt_and_mode_mismatch_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    warnings: list[str] = []
+
+    def capture_warning(msg: object, *args: object, **kwargs: object) -> None:
+        warnings.append(str(msg))
+
+    monkeypatch.setattr("src.file_processor.logger.warning", capture_warning)
+
+    missing_path = tmp_path / "missing_checkpoint.json"
+    missing_manager = CheckpointManager(missing_path, mode="translate", resume=True)
+    assert missing_manager.completed_entry_count == 0
+    assert any("not found" in warning for warning in warnings)
+
+    checkpoint_path = tmp_path / CHECKPOINT_FILENAME
+    checkpoint_path.write_text("{not valid json", encoding="utf-8")
+    corrupt_manager = CheckpointManager(checkpoint_path, mode="translate", resume=True)
+    assert corrupt_manager.completed_entry_count == 0
+    assert any("Could not load checkpoint" in warning for warning in warnings)
+
+    wrong_mode_state = {
+        "Version": 1,
+        "Mode": "improve",
+        "Files": {},
+        "Cache": {"Shared": {}, "Contextual": {}},
+    }
+    checkpoint_path.write_text(json.dumps(wrong_mode_state), encoding="utf-8")
+    mode_mismatch_manager = CheckpointManager(checkpoint_path, mode="translate", resume=True)
+    assert mode_mismatch_manager.completed_entry_count == 0
+    assert any("does not match current mode" in warning for warning in warnings)
+
+    fresh_manager = CheckpointManager(checkpoint_path, mode="translate", resume=False)
+    assert fresh_manager.completed_entry_count == 0
+    await fresh_manager.flush(force=True)
+    assert load_checkpoint_state(checkpoint_path, mode="translate") == {
+        "Version": 1,
+        "Mode": "translate",
+        "Files": {},
+        "Cache": {"Shared": {}, "Contextual": {}},
+    }
+
+    unsupported = tmp_path / "unsupported.json"
+    unsupported.write_text(
+        json.dumps({"Version": 99, "Mode": "translate", "Files": {}, "Cache": {}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unsupported checkpoint version"):
+        load_checkpoint_state(unsupported, mode="translate")
+
+
+async def test_main_cli_resume_skips_checkpoint_entries_and_clears_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = build_parser()
+    parsed = parser.parse_args(["--resume", "--checkpoint-file", "state/checkpoint.json"])
+    assert parsed.resume is True
+    assert parsed.checkpoint_file == "state/checkpoint.json"
+
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": {
+                    "Array": [
+                        {"Name": "UI/A", "Text": "确认"},
+                        {"Name": "UI/B", "Text": "取消"},
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    checkpoint_path = output_dir / "state" / CHECKPOINT_FILENAME
+    checkpoint_path.parent.mkdir(parents=True)
+    checkpoint_path.write_text(
+        json.dumps(
+            {
+                "Version": 1,
+                "Mode": "translate",
+                "Files": {
+                    "sample.json": {
+                        "Completed": False,
+                        "Entries": {
+                            "0": {
+                                "Name": "UI/A",
+                                "Original": "确认",
+                                "Translated": "Xác nhận cũ",
+                                "Contextual": False,
+                            }
+                        },
+                    }
+                },
+                "Cache": {"Shared": {"确认": "Xác nhận cũ"}, "Contextual": {}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    mock_completion = AsyncMock(return_value=_make_response("Hủy"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-m",
+                "glossary",
+                "-id",
+                str(input_dir),
+                "--resume",
+            ]
+        )
+    assert not (cwd / "logs").exists()
+
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(output_dir),
+            "--resume",
+        ]
+    )
+
+    assert mock_completion.await_count == 1
+    assert mock_completion.await_args.kwargs["messages"][-1]["content"].endswith("取消")
+    output_data = json.loads((output_dir / "json" / "sample.json").read_text(encoding="utf-8"))
+    assert output_data["entries"]["Array"] == [
+        {"Name": "UI/A", "Text": "Xác nhận cũ"},
+        {"Name": "UI/B", "Text": "Hủy"},
+    ]
+    assert json.loads(
+        (output_dir / "details" / "translation_details.json").read_text(encoding="utf-8")
+    ) == [
+        {
+            "Name": "UI/A",
+            "Original": "确认",
+            "Raw": None,
+            "Translated": "Xác nhận cũ",
+        },
+        {"Name": "UI/B", "Original": "取消", "Raw": None, "Translated": "Hủy"},
+    ]
+    assert (output_dir / "pairs" / "translation_pairs.txt").read_text(encoding="utf-8") == (
+        "确认=Xác nhận cũ\n取消=Hủy"
+    )
+    assert not checkpoint_path.exists()
+    assert [p for p in (output_dir / "json").iterdir() if p.name.endswith(".tmp")] == []
+
+
+async def test_main_resume_missing_and_corrupt_checkpoint_recovers_fresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": [{"Name": "UI/Only", "Text": "确认"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    missing_output_dir = tmp_path / "out_missing"
+    missing_completion = AsyncMock(return_value=_make_response("Xác nhận"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", missing_completion)
+    monkeypatch.chdir(tmp_path)
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(missing_output_dir),
+            "--resume",
+        ]
+    )
+    assert missing_completion.await_count == 1
+    assert json.loads((missing_output_dir / "json" / "sample.json").read_text(encoding="utf-8"))[
+        "entries"
+    ] == [{"Name": "UI/Only", "Text": "Xác nhận"}]
+    assert not (missing_output_dir / "state" / CHECKPOINT_FILENAME).exists()
+
+    corrupt_output_dir = tmp_path / "out_corrupt"
+    custom_checkpoint = corrupt_output_dir / "custom_state" / "checkpoint.json"
+    custom_checkpoint.parent.mkdir(parents=True)
+    custom_checkpoint.write_text("{broken", encoding="utf-8")
+    corrupt_completion = AsyncMock(return_value=_make_response("Xác nhận khôi phục"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", corrupt_completion)
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(corrupt_output_dir),
+            "--resume",
+            "--checkpoint-file",
+            str(custom_checkpoint),
+        ]
+    )
+    assert corrupt_completion.await_count == 1
+    assert json.loads((corrupt_output_dir / "json" / "sample.json").read_text(encoding="utf-8"))[
+        "entries"
+    ] == [{"Name": "UI/Only", "Text": "Xác nhận khôi phục"}]
+    assert not custom_checkpoint.exists()

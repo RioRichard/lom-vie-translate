@@ -25,6 +25,284 @@ if TYPE_CHECKING:
     from src.translator import TranslationEngine
 
 
+CHECKPOINT_FILENAME = "checkpoint.json"
+CHECKPOINT_VERSION = 1
+
+
+def _empty_checkpoint_state(mode: str) -> dict[str, Any]:
+    return {
+        "Version": CHECKPOINT_VERSION,
+        "Mode": mode,
+        "Files": {},
+        "Cache": {"Shared": {}, "Contextual": {}},
+    }
+
+
+def _normalize_string_mapping(value: Any, *, field: str) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Checkpoint field '{field}' must be an object.")
+    normalized: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise ValueError(
+                f"Checkpoint field '{field}' must contain string keys and string values."
+            )
+        normalized[key] = item
+    return normalized
+
+
+def load_checkpoint_state(path: str | Path, *, mode: str) -> dict[str, Any]:
+    """Load and validate a checkpoint JSON file for the requested mode."""
+    checkpoint_path = Path(path)
+    raw = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Checkpoint root must be a JSON object.")
+    if raw.get("Version") != CHECKPOINT_VERSION:
+        raise ValueError(f"Unsupported checkpoint version: {raw.get('Version')!r}")
+    checkpoint_mode = raw.get("Mode")
+    if checkpoint_mode != mode:
+        raise ValueError(
+            f"Checkpoint mode '{checkpoint_mode}' does not match current mode '{mode}'."
+        )
+
+    files_raw = raw.get("Files")
+    if not isinstance(files_raw, dict):
+        raise ValueError("Checkpoint field 'Files' must be an object.")
+    files: dict[str, dict[str, Any]] = {}
+    for file_name, file_raw in files_raw.items():
+        if not isinstance(file_name, str) or not isinstance(file_raw, dict):
+            raise ValueError("Checkpoint 'Files' entries must be objects keyed by file name.")
+        entries_raw = file_raw.get("Entries", {})
+        if not isinstance(entries_raw, dict):
+            raise ValueError(f"Checkpoint file '{file_name}' Entries must be an object.")
+        entries: dict[str, dict[str, Any]] = {}
+        for index_key, entry_raw in entries_raw.items():
+            if not isinstance(index_key, str) or not isinstance(entry_raw, dict):
+                raise ValueError(
+                    f"Checkpoint entry in '{file_name}' must be an object keyed by entry index."
+                )
+            name = entry_raw.get("Name")
+            original = entry_raw.get("Original")
+            translated = entry_raw.get("Translated")
+            if (
+                not isinstance(name, str)
+                or not isinstance(original, str)
+                or not isinstance(translated, str)
+            ):
+                raise ValueError(
+                    f"Checkpoint entry '{index_key}' in '{file_name}' must contain string "
+                    "Name, Original, and Translated values."
+                )
+            contextual_flag = entry_raw.get("Contextual", False)
+            if not isinstance(contextual_flag, bool):
+                raise ValueError(
+                    f"Checkpoint entry '{index_key}' in '{file_name}' Contextual must be boolean."
+                )
+            try:
+                normalized_index = int(index_key)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Checkpoint entry index '{index_key}' in '{file_name}' must be an integer."
+                ) from exc
+            if normalized_index < 0 or str(normalized_index) != index_key:
+                raise ValueError(
+                    f"Checkpoint entry index '{index_key}' in '{file_name}' is invalid."
+                )
+            entries[str(normalized_index)] = {
+                "Name": name,
+                "Original": original,
+                "Translated": translated,
+                "Contextual": contextual_flag,
+            }
+        completed = file_raw.get("Completed", False)
+        if not isinstance(completed, bool):
+            raise ValueError(f"Checkpoint file '{file_name}' Completed must be boolean.")
+        files[file_name] = {"Completed": completed, "Entries": entries}
+
+    cache_raw = raw.get("Cache", {})
+    if not isinstance(cache_raw, dict):
+        raise ValueError("Checkpoint field 'Cache' must be an object.")
+    shared = _normalize_string_mapping(cache_raw.get("Shared", {}), field="Cache.Shared")
+    contextual_raw = cache_raw.get("Contextual", {})
+    if not isinstance(contextual_raw, dict):
+        raise ValueError("Checkpoint field 'Cache.Contextual' must be an object.")
+    contextual: dict[str, dict[str, str]] = {}
+    for context_file_name, mapping in contextual_raw.items():
+        if not isinstance(context_file_name, str):
+            raise ValueError("Checkpoint Cache.Contextual keys must be file names.")
+        contextual[context_file_name] = _normalize_string_mapping(
+            mapping, field=f"Cache.Contextual.{context_file_name}"
+        )
+
+    return {
+        "Version": CHECKPOINT_VERSION,
+        "Mode": mode,
+        "Files": files,
+        "Cache": {"Shared": shared, "Contextual": contextual},
+    }
+
+
+class CheckpointManager:
+    """Manage crash-safe incremental state and caches with atomic JSON flushes."""
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        mode: str,
+        resume: bool = False,
+        flush_interval: int = 10,
+    ) -> None:
+        self.path = Path(path)
+        self.mode = mode
+        self.flush_interval = max(int(flush_interval), 1)
+        self._lock = asyncio.Lock()
+        self._state = _empty_checkpoint_state(mode)
+        self._updates_since_flush = 0
+        self.has_errors = False
+
+        if resume:
+            try:
+                self._state = load_checkpoint_state(self.path, mode=mode)
+            except FileNotFoundError:
+                logger.warning(
+                    f"Checkpoint file not found for --resume: {self.path}. Starting a fresh run."
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning(
+                    f"Could not load checkpoint '{self.path}' ({exc}). Starting a fresh run."
+                )
+            else:
+                logger.info(
+                    f"Resumed checkpoint '{self.path}': {self.completed_entry_count} completed "
+                    f"entries across {self.completed_file_count} completed files, "
+                    f"{len(self._state['Cache']['Shared'])} shared cache entries."
+                )
+        elif self.path.exists():
+            logger.info(
+                f"Ignoring existing checkpoint '{self.path}' because --resume was not set; "
+                "starting fresh."
+            )
+
+    @property
+    def completed_entry_count(self) -> int:
+        return sum(len(item["Entries"]) for item in self._state["Files"].values())
+
+    @property
+    def completed_file_count(self) -> int:
+        return sum(1 for item in self._state["Files"].values() if item.get("Completed"))
+
+    def ensure_file(self, file_name: str) -> None:
+        self._state["Files"].setdefault(file_name, {"Completed": False, "Entries": {}})
+
+    def seed_shared_cache(self, translation_pairs: dict[str, str]) -> None:
+        for original, translated in self._state["Cache"]["Shared"].items():
+            translation_pairs.setdefault(original, translated)
+
+    def contextual_cache_for_file(self, file_name: str) -> dict[str, str]:
+        return dict(self._state["Cache"]["Contextual"].get(file_name, {}))
+
+    def get_completed_entry(
+        self,
+        file_name: str,
+        index: int,
+        entry_name: str,
+        original_text: str,
+    ) -> dict[str, Any] | None:
+        file_state = self._state["Files"].get(file_name)
+        if not file_state:
+            return None
+        record = file_state["Entries"].get(str(index))
+        if not record:
+            return None
+        if record.get("Name") != entry_name or record.get("Original") != original_text:
+            return None
+        return dict(record)
+
+    async def record_entry_completion(
+        self,
+        *,
+        file_name: str,
+        index: int,
+        name: str,
+        original: str,
+        translated: str,
+        contextual: bool,
+        cache_translation: bool,
+    ) -> None:
+        file_state = self._state["Files"].setdefault(file_name, {"Completed": False, "Entries": {}})
+        file_state["Entries"][str(index)] = {
+            "Name": name,
+            "Original": original,
+            "Translated": translated,
+            "Contextual": bool(contextual),
+        }
+        if cache_translation and translated:
+            if contextual:
+                cache_key = f"{name}::{original}"
+                self._state["Cache"]["Contextual"].setdefault(file_name, {}).setdefault(
+                    cache_key, translated
+                )
+            else:
+                self._state["Cache"]["Shared"].setdefault(original, translated)
+        self._updates_since_flush += 1
+        if self._updates_since_flush >= self.flush_interval:
+            await self.flush()
+
+    async def mark_file_completed(self, file_name: str, *, all_succeeded: bool = True) -> None:
+        file_state = self._state["Files"].setdefault(file_name, {"Completed": False, "Entries": {}})
+        file_state["Completed"] = bool(all_succeeded)
+        if not all_succeeded:
+            self.has_errors = True
+        await self.flush(force=True)
+
+    async def flush(self, *, force: bool = False) -> None:
+        if not force and self._updates_since_flush < self.flush_interval:
+            return
+        async with self._lock:
+            if not force and self._updates_since_flush < self.flush_interval:
+                return
+            pending = self._updates_since_flush
+            self._updates_since_flush = 0
+            snapshot = copy.deepcopy(self._state)
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                await async_atomic_write_json(self.path, snapshot, indent=2)
+            except OSError as exc:
+                self._updates_since_flush += pending
+                logger.warning(f"Could not write checkpoint '{self.path}': {exc}")
+
+    async def clear(self) -> None:
+        async with self._lock:
+            try:
+                self.path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning(f"Could not remove checkpoint '{self.path}': {exc}")
+                return
+            self._state = _empty_checkpoint_state(self.mode)
+            self._updates_since_flush = 0
+
+    def record_error(self) -> None:
+        self.has_errors = True
+
+
+def _entry_has_failure_record(
+    failed_entries: list[dict[str, Any]],
+    file_name: str,
+    entry_index: int,
+) -> bool:
+    return any(
+        isinstance(record, dict)
+        and record.get("File") == file_name
+        and record.get("Index") == entry_index
+        for record in failed_entries
+    )
+
+
 def _key_variants(key: str) -> tuple[str, ...]:
     if key.startswith("Story/"):
         return (key, key.removeprefix("Story/"))
@@ -404,6 +682,7 @@ async def process_json_file(
     relationship_matrix: Any | None = None,
     dialogue_window: int = 4,
     failed_entries: list[dict[str, Any]] | None = None,
+    checkpoint: CheckpointManager | None = None,
 ) -> None:
     """Process a JSON file for translation or improvement."""
     if mode == "improve" and not translated_dir:
@@ -419,6 +698,48 @@ async def process_json_file(
         file_start = time.time()
 
         data = json.loads(file_content)
+        entries_list, is_array_format = parse_json_entries(data)
+
+        if checkpoint is not None:
+            checkpoint.ensure_file(file_name)
+            checkpoint.seed_shared_cache(translation_pairs)
+            completed_records = [
+                checkpoint.get_completed_entry(
+                    file_name,
+                    idx,
+                    _entry_name(entry),
+                    _entry_text(entry),
+                )
+                for idx, entry in enumerate(entries_list)
+            ]
+            if all(record is not None for record in completed_records):
+                final_translations = [
+                    {"Name": _entry_name(entry), "Text": str(record.get("Translated", ""))}
+                    for entry, record in zip(entries_list, completed_records, strict=True)
+                    if isinstance(record, dict)
+                ]
+                if is_array_format:
+                    data["entries"]["Array"] = final_translations
+                else:
+                    data["entries"] = final_translations
+                await async_atomic_write_json(output_path, data, indent=2)
+                await _process_and_store_results(
+                    file_name=file_name,
+                    translations=final_translations,
+                    original_entries=entries_list,
+                    all_data_dict=all_data_dict,
+                    mode=mode,
+                    translated_file_content=translated_file_content,
+                )
+                if run_stats is not None:
+                    run_stats["resumed"] = run_stats.get("resumed", 0) + len(final_translations)
+                await checkpoint.mark_file_completed(file_name)
+                file_end = time.time()
+                logger.info(
+                    f"Resumed completed file {file_name} - {len(final_translations)} entries "
+                    f"from checkpoint in {file_end - file_start:.2f}s (no LLM calls)"
+                )
+                return
 
         prompt_data_list, _ = await prepare_prompt_data(
             original_file_path=file_path,
@@ -429,14 +750,16 @@ async def process_json_file(
             relationship_matrix=relationship_matrix,
             dialogue_window=dialogue_window,
         )
-        entries_list, is_array_format = parse_json_entries(data)
 
         concurrency = max(max_concurrent, 1)
         logger.concurrent_info(len(entries_list), concurrency)
 
         tasks = _create_translation_tasks(entries_list, prompt_data_list)
         semaphore = asyncio.Semaphore(concurrency)
-        contextual_pairs: dict[str, str] = {}
+        contextual_pairs: dict[str, str] = (
+            checkpoint.contextual_cache_for_file(file_name) if checkpoint is not None else {}
+        )
+        failure_sink = failed_entries if failed_entries is not None else []
         pbar = async_tqdm(
             total=len(tasks),
             desc=f"Entries in {file_name}",
@@ -472,7 +795,29 @@ async def process_json_file(
         async def run_single_entry(
             idx: int, entry: dict[str, Any], prompt: dict[str, Any]
         ) -> dict[str, Any]:
+            entry_name = _entry_name(entry)
+            original_text = _entry_text(entry)
+            has_identity = "Name" in entry and "Text" in entry
+            if checkpoint is not None and has_identity:
+                completed = checkpoint.get_completed_entry(
+                    file_name, idx, entry_name, original_text
+                )
+                if completed is not None:
+                    pbar.update(1)
+                    if run_stats is not None:
+                        run_stats["resumed"] = run_stats.get("resumed", 0) + 1
+                    result = {"Name": entry_name, "Text": str(completed["Translated"])}
+                    translations[idx] = result
+                    logger.info(
+                        f"Resumed completed entry '{entry_name}' in {file_name} "
+                        "from checkpoint (no LLM call)."
+                    )
+                    return result
             async with semaphore:
+                contextual = isinstance(prompt, dict) and bool(prompt.get("story_context_header"))
+                context_key = f"{entry_name}::{original_text}"
+                had_shared = original_text in translation_pairs
+                had_contextual = context_key in contextual_pairs
                 result = await process_entry(
                     entry=entry,
                     translate_pairs=translation_pairs,
@@ -487,12 +832,27 @@ async def process_json_file(
                     override_tier=override_tier,
                     override_model=override_model,
                     contextual_pairs=contextual_pairs,
-                    failed_entries=failed_entries,
+                    failed_entries=failure_sink,
                     file_name=file_name,
                     entry_index=idx,
                 )
                 pbar.update(1)
                 translations[idx] = result
+                failed = _entry_has_failure_record(failure_sink, file_name, idx)
+                if checkpoint is not None and has_identity and not failed:
+                    translated_text = str(result.get("Text") or "")
+                    newly_cached = (
+                        contextual and not had_contextual and context_key in contextual_pairs
+                    ) or (not contextual and not had_shared and original_text in translation_pairs)
+                    await checkpoint.record_entry_completion(
+                        file_name=file_name,
+                        index=idx,
+                        name=entry_name,
+                        original=original_text,
+                        translated=translated_text,
+                        contextual=contextual,
+                        cache_translation=newly_cached,
+                    )
                 return result
 
         async def run_script_group(
@@ -506,12 +866,14 @@ async def process_json_file(
                     translated_by_key=translated_by_key,
                     speaker_by_key=speaker_by_key,
                 )
-                failed_before = run_stats.get("failed", 0) if run_stats is not None else 0
                 result = await run_single_entry(idx, entry, prompt)
-                failed_after = run_stats.get("failed", 0) if run_stats is not None else 0
-                entry_name = str(result.get("Name") or entry.get("Name") or "")
-                result_text = (result.get("Text") or "").strip()
-                if entry_name and result_text and failed_after == failed_before:
+                entry_name = str(result.get("Name") or _entry_name(entry))
+                result_text = str(result.get("Text") or "").strip()
+                if (
+                    entry_name
+                    and result_text
+                    and not _entry_has_failure_record(failure_sink, file_name, idx)
+                ):
                     _store_by_key(translated_by_key, entry_name, result_text)
 
         try:
@@ -546,11 +908,20 @@ async def process_json_file(
             translated_file_content=translated_file_content,
         )
 
+        if checkpoint is not None:
+            file_failed = any(
+                isinstance(record, dict) and record.get("File") == file_name
+                for record in failure_sink
+            )
+            await checkpoint.mark_file_completed(file_name, all_succeeded=not file_failed)
+
         file_end = time.time()
         logger.info(
             f"Completed {file_name} - {len(final_translations)} translations in {file_end - file_start:.2f}s"
         )
     except Exception as e:
+        if checkpoint is not None:
+            checkpoint.record_error()
         logger.error(f"Error processing {file_name}: {str(e)}")
 
 

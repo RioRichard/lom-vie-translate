@@ -13,7 +13,9 @@ from tqdm.asyncio import tqdm as async_tqdm
 
 from src.config import VALID_MODES, load_config
 from src.file_processor import (
+    CHECKPOINT_FILENAME,
     FAILED_ENTRIES_FILENAME,
+    CheckpointManager,
     load_failed_entries_report,
     process_json_file,
     retry_failed_entries,
@@ -135,6 +137,7 @@ async def file_consumer(
     relationship_matrix=None,
     dialogue_window=4,
     failed_entries=None,
+    checkpoint=None,
 ):
     while True:
         original_file_path, original_content, _, translated_content = await queue.get()
@@ -162,6 +165,7 @@ async def file_consumer(
                 relationship_matrix=relationship_matrix,
                 dialogue_window=dialogue_window,
                 failed_entries=failed_entries,
+                checkpoint=checkpoint,
             )
             if progress_bar is not None:
                 progress_bar.update(1)
@@ -294,6 +298,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to a failed_entries.json report; reprocess only failed entries atomically",
     )
     parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=None,
+        help="Resume from the checkpoint file, skipping already-completed entries/files",
+    )
+    parser.add_argument(
+        "--checkpoint-file",
+        default=None,
+        help="Path to checkpoint state file (overrides [run].checkpoint_file)",
+    )
+    parser.add_argument(
         "--provider",
         default=None,
         help="Override primary provider for the selected task",
@@ -348,12 +363,18 @@ async def main_async(argv: list[str] | None = None) -> None:
     dialogue_window = (
         args.dialogue_window if args.dialogue_window is not None else run_cfg.dialogue_window
     )
+    resume_enabled = args.resume if args.resume is not None else run_cfg.resume
+    checkpoint_file_arg = (
+        args.checkpoint_file if args.checkpoint_file is not None else run_cfg.checkpoint_file
+    )
 
     # --- Argument & Route Validation ---
     if not mode or mode not in VALID_MODES:
         parser.error("--mode is required. Please specify it via command-line or config.toml.")
     if mode == "improve" and not raw_dir_arg:
         parser.error("--raw-dir is required for --mode=improve")
+    if mode == "glossary" and (args.resume is True or args.checkpoint_file is not None):
+        parser.error("--resume and --checkpoint-file are not supported in glossary mode.")
 
     retry_failed_path: Path | None = None
     failed_records: list[dict[str, Any]] = []
@@ -369,6 +390,8 @@ async def main_async(argv: list[str] | None = None) -> None:
             parser.error(f"Invalid failed entries report '{retry_failed_path}': {exc}")
     if old_dir and old_file:
         parser.error("Provide either --old-dir or --old-file for caching, not both.")
+    if args.resume is True and retry_failed_path is not None:
+        parser.error("--resume cannot be combined with --retry-failed.")
     if dialogue_window < 0:
         parser.error("--dialogue-window must be >= 0.")
     if args.flowchart_file is not None and not Path(args.flowchart_file).is_file():
@@ -667,6 +690,25 @@ async def main_async(argv: list[str] | None = None) -> None:
             logger.info(f"Failed entries report cleared: {retry_failed_path}")
         return
 
+    # --- Crash-Safe Checkpoint Setup ---
+    checkpoint_path = (
+        Path(checkpoint_file_arg)
+        if checkpoint_file_arg
+        else base_output_dir / "state" / CHECKPOINT_FILENAME
+    )
+    checkpoint = CheckpointManager(
+        checkpoint_path,
+        mode=mode,
+        resume=resume_enabled,
+        flush_interval=run_cfg.checkpoint_interval,
+    )
+    await checkpoint.flush(force=True)
+    logger.info(
+        f"Checkpoint file: {checkpoint_path} "
+        f"({'resume enabled' if resume_enabled else 'fresh run'}, "
+        f"periodic flush interval={run_cfg.checkpoint_interval} entries)"
+    )
+
     # --- File Processing Pipeline ---
     all_data_dict: list[dict[str, Any]] = []
     translation_pairs: OrderedDict[str, str] = OrderedDict()
@@ -680,6 +722,7 @@ async def main_async(argv: list[str] | None = None) -> None:
         "validation_warnings": 0,
         "validation_retries": 0,
         "validation_failures": 0,
+        "resumed": 0,
     }
     file_paths = sorted(json_dir.glob("*.json"))
     total_files = len(file_paths)
@@ -716,6 +759,7 @@ async def main_async(argv: list[str] | None = None) -> None:
                 relationship_matrix=relationship_matrix,
                 dialogue_window=dialogue_window,
                 failed_entries=failed_entries,
+                checkpoint=checkpoint,
             )
         )
 
@@ -751,6 +795,15 @@ async def main_async(argv: list[str] | None = None) -> None:
         else:
             logger.info("No failed entries; no failed_entries.json report remains.")
 
+    if checkpoint.has_errors:
+        logger.warning(
+            f"Checkpoint retained for recovery at: {checkpoint_path} "
+            "(one or more files did not complete cleanly)."
+        )
+    else:
+        await checkpoint.clear()
+        logger.info(f"Checkpoint cleared after clean completion: {checkpoint_path}")
+
     # --- Final Summary ---
     run_end = time.time()
     logger.run_summary(
@@ -773,6 +826,8 @@ async def main_async(argv: list[str] | None = None) -> None:
     logger.info(f"  - Translation pairs: {pairs_file}")
     if report_written:
         logger.info(f"  - Failed entries report: {failed_report_path}")
+    if run_stats.get("resumed"):
+        logger.info(f"  - Resumed entries from checkpoint: {run_stats['resumed']}")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -50,7 +50,7 @@ Implements the `Provider -> Tier & Model -> Task` TOML configuration schema via 
 - **`ProviderConfig`**: `api_base`, `timeout > 0` (default `120.0`), `default_api_key`, `tiers`, `models`.
 - **`RouteRef`**: `(provider, tier, model)` triplet referencing a provider, tier, and model.
 - **`TaskConfig`**: `primary: RouteRef`, `fallbacks: list[RouteRef]`, `max_global_retries >= 0` (default `3`), optional `temperature` and `max_tokens` overrides.
-- **`RunConfig`**: `mode` (`"translate" | "improve" | "glossary"`), `input_dir` (`"Resource/LeanLocalJson"`), `output_dir` (`"translated_output"`), `glossary_dir` (`"Resource/glossary"`), `auto_sync_glossary` (`True`), `dialogue_window >= 0` (`4`), `max_concurrent_file_opens >= 1` (`100`), plus optional path fields (`raw_dir`, `json_output_dir`, `details_output_dir`, `pairs_output_dir`, `glossary_file`, `old_dir`, `old_file`, `flowchart_file`, `relationship_file`).
+- **`RunConfig`**: `mode` (`"translate" | "improve" | "glossary"`), `input_dir` (`"Resource/LeanLocalJson"`), `output_dir` (`"translated_output"`), `glossary_dir` (`"Resource/glossary"`), `auto_sync_glossary` (`True`), `dialogue_window >= 0` (`4`), `max_concurrent_file_opens >= 1` (`100`), `checkpoint_file` (`None`, effective `<output_dir>/state/checkpoint.json`), `checkpoint_interval >= 1` (`10`), `resume` (`False`), plus optional path fields (`raw_dir`, `json_output_dir`, `details_output_dir`, `pairs_output_dir`, `glossary_file`, `old_dir`, `old_file`, `flowchart_file`, `relationship_file`).
 - **`ValidationConfig`**: `enabled` (`True`), `auto_heal` (`True`), `soft_max_retries >= 0` (`2`), hard toggles (`output_existence`, `token_integrity`, `rich_text_tag_integrity`), soft toggles (`lingering_cjk`, `verbatim_identity`, `glossary_compliance`, `length_ratio`), and thresholds (`length_ratio_min` `0.0 < x <= 1.0` default `0.3`, `length_ratio_max >= 1.0` default `6.0`, `length_ratio_min_chars >= 1` default `6`, `short_phrase_max_chars >= 1` default `60`); model validator enforces `length_ratio_min < length_ratio_max`.
 - **`ResolvedRoute`**: Flattened runtime route with all effective values merged; exposes `@property route_label -> "{provider_name}.{tier_name}.{model_name}"`.
 - **`AppConfig`**: Combines `run: RunConfig`, `providers`, `tasks`, and `validation: ValidationConfig` (optional `[validation]` table defaults to `ValidationConfig()`).
@@ -179,14 +179,30 @@ Orchestrates per-entry caching/translation and per-file concurrent execution wit
     - If `result.succeeded` with validation warnings (`validation_warnings` non-empty or `validation_outcome=="soft_accepted"`), increments `run_stats["validation_warnings"]` and logs accepted warnings.
     - Caches raw unescaped `result.text` in `contextual_pairs` (when contextual) or `translate_pairs` (when non-contextual) and logs `logger.translation_detail(...)`.
 
-#### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ..., failed_entries=None)`
+#### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ..., failed_entries=None, checkpoint=None)`
 - **Algorithm**:
   1. Validates `translated_dir` is provided in `improve` mode.
-  2. Parses JSON, runs `await prepare_prompt_data(...)`, extracts `(entries_list, is_array_format)` via `parse_json_entries(data)`, and pairs entries with prompts via `_create_translation_tasks()`.
-  3. Indexes `orig_by_key` and `speaker_by_key`; partitions entries into `script_groups` (when `flowchart` is active and entry has `script_id` or `story_context_header`) vs `unmapped_items`.
-  4. Runs all `run_script_group` coroutines (sequential within each script, calling `_inject_dialogue_window` before each entry) concurrently with all `unmapped_items` via `asyncio.gather(*coros)`, all sharing a per-file `asyncio.Semaphore(max(max_concurrent, 1))`.
-  5. **Sliding window failure guard**: `run_script_group` records `failed_before` and `failed_after` around `run_single_entry()` and only inserts `result_text` into `translated_by_key` when `failed_after == failed_before`, ensuring failed lines do not pollute subsequent prompts' `=>` translations.
-  6. Reassembles `final_translations` in exact original index order, writes `<json_output_dir>/<file_name>` preserving `entries.Array` vs direct `entries` list (`ensure_ascii=False, indent=2`), and appends valid records to `all_data_dict` via `_process_and_store_results()` (`"Raw"` populated in `improve` mode, `None` in `translate` mode). Passes `failed_entries`, `file_name`, and each entry's original `idx` into `process_entry()` for failure reporting.
+  2. Parses JSON and extracts `(entries_list, is_array_format)` via `parse_json_entries(data)`.
+  3. **Fast completed-file resume**: When `checkpoint` is supplied, ensures file state, seeds shared `translation_pairs` from `Cache.Shared`, looks up every entry by `(index, Name, stripped Original)`, and — if all entries have completed records — rebuilds `final_translations`, writes the per-file JSON atomically, appends details via `_process_and_store_results()`, increments `run_stats["resumed"]`, flushes the completed file, and returns **without** prompt preparation or LLM calls.
+  4. Otherwise runs `await prepare_prompt_data(...)`, pairs entries with prompts via `_create_translation_tasks()`, initializes per-file `contextual_pairs` from checkpoint when present, and creates `failure_sink` (`failed_entries` or a local list).
+  5. Indexes `orig_by_key` and `speaker_by_key`; partitions entries into `script_groups` (when `flowchart` is active and entry has `script_id` or `story_context_header`) vs `unmapped_items`.
+  6. `run_single_entry`: checks checkpoint completed record first for entries with both `Name` and `Text`; a hit updates progress, increments `run_stats["resumed"]`, stores the cached result, and returns with no LLM call. Otherwise acquires the per-file semaphore, snapshots contextual/shared cache membership, calls `process_entry(...)` with `failed_entries=failure_sink`, `file_name`, and original `idx`, and — when the entry succeeded (no failure record) and has identity fields — records completion in the checkpoint, caching the translation in `Cache.Shared` or `Cache.Contextual` only if it was newly added to the corresponding in-run cache.
+  7. `run_script_group` executes mapped entries sequentially in flowchart order, calls `_inject_dialogue_window()` before each entry (resumed entries therefore repopulate `translated_by_key` for following lines), and stores successful `result_text` in `translated_by_key` only when `_entry_has_failure_record(failure_sink, file_name, idx)` is false.
+  8. Runs script groups and unmapped entries concurrently via `asyncio.gather()`; reassembles `final_translations` in exact source index order; writes `<json_output_dir>/<file_name>` atomically with `ensure_ascii=False, indent=2` preserving `entries.Array` vs direct `entries`; appends valid details via `_process_and_store_results()`.
+  9. Marks the file completed in the checkpoint with `all_succeeded` false when any failure record belongs to that file; failed files stay `Completed=false`, retain successful entry records/caches, and set `checkpoint.has_errors=True` so the checkpoint is retained. Exceptions also set `checkpoint.has_errors=True` and are logged.
+
+#### Incremental Checkpoint & Resume (Stage 6 / M3.2)
+
+- **`CHECKPOINT_FILENAME = "checkpoint.json"`**, **`CHECKPOINT_VERSION = 1`**: Default filename under `<output_dir>/state/` and schema version.
+- **Checkpoint schema (`load_checkpoint_state(path, *, mode) -> dict[str, Any]`)**: Validates UTF-8 JSON object with `Version == 1`, matching `Mode`, `Files` mapping file names to `{"Completed": bool, "Entries": {index: {"Name", "Original", "Translated", "Contextual"}}}`, and `Cache` (`Shared`: `{original: translated}`, `Contextual`: `{file: {Name::Original: translated}}`). Index keys must be canonical non-negative integer strings; missing `Cache` defaults to empty maps; invalid structure/version/mode raises `ValueError`.
+- **`class CheckpointManager(path, *, mode, resume=False, flush_interval=10)`**:
+  - On `resume=True`, loads/validates the checkpoint; `FileNotFoundError` or corrupt/version/mode mismatch logs a warning and starts from fresh state. On `resume=False`, logs (but does not load) an existing file, and the initial forced flush in `main_async` overwrites it.
+  - Tracks `completed_entry_count`, `completed_file_count`, `has_errors`, and `flush_interval` (`max(int(interval), 1)`).
+  - `ensure_file(file_name)`, `seed_shared_cache(translation_pairs)` (uses `setdefault` to seed resumed shared cache), and `contextual_cache_for_file(file_name)` (returns a per-file copy of `Cache.Contextual`).
+  - `get_completed_entry(file_name, index, entry_name, original_text)` requires exact index + `Name` + stripped `Original` identity match and returns a copy; changed/reordered entries are reprocessed.
+  - `async record_entry_completion(...)` records only successful entries (`Name`, `Original`, `Translated`, `Contextual`), adds only newly cached raw translations to `Cache.Shared` or per-file `Cache.Contextual["{Name}::{Original}"]` with `setdefault`, and flushes when updates reach `flush_interval`.
+  - `async mark_file_completed(file_name, *, all_succeeded=True)` sets `Completed=bool(all_succeeded)`, sets `has_errors=True` when any failure exists, and force-flushes atomically.
+  - `async flush(*, force=False)` snapshots a deep copy under an `asyncio.Lock` and writes through `async_atomic_write_json(..., indent=2)` after ensuring parent dirs; write failures log a warning and restore the pending update count. `async clear()` unlinks the checkpoint and resets state; unlink errors are logged. `record_error()` sets `has_errors=True`.
 
 #### Failed-Entries Report & Targeted Retry (Stage 5 / M3.1)
 
@@ -446,12 +462,12 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - Loops indefinitely pulling tuples from `queue`, awaiting `process_json_file(...)`, updating the file progress bar, and calling `queue.task_done()` inside `finally`.
 
 #### `build_parser() -> argparse.ArgumentParser`
-- Defines all `lom-translate` CLI flags (`-c/--config-file`, `-m/--mode`, `-id/--input-dir`, `-od/--output-dir`, `-rd/--raw-dir`, `-jod`, `-dod`, `-pod`, `-gf/--glossary-file`, `--no-auto-glossary`, `-old/--old-dir`, `-olf/--old-file`, `-ff/--flowchart-file`, `-rf/--relationship-file`, `-dw/--dialogue-window`, `--retry-failed`, `--provider`, `--tier`, `--model`).
+- Defines all `lom-translate` CLI flags (`-c/--config-file`, `-m/--mode`, `-id/--input-dir`, `-od/--output-dir`, `-rd/--raw-dir`, `-jod`, `-dod`, `-pod`, `-gf/--glossary-file`, `--no-auto-glossary`, `-old/--old-dir`, `-olf/--old-file`, `-ff/--flowchart-file`, `-rf/--relationship-file`, `-dw/--dialogue-window`, `--retry-failed`, `--resume`, `--checkpoint-file`, `--provider`, `--tier`, `--model`).
 
 #### `async main_async(argv=None)` & `main(argv=None)`
 - **Precedence & Validation**:
-  1. Loads `config = load_config(args.config_file)` and merges CLI flags over `[run]` defaults.
-  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode). When `--retry-failed` is provided, rejects `glossary` mode (`parser.error`), verifies the report file exists, and validates it with `load_failed_entries_report()` before any logging setup.
+  1. Loads `config = load_config(args.config_file)` and merges CLI flags over `[run]` defaults (`resume = args.resume if provided else run_cfg.resume`; `checkpoint_file = args.checkpoint_file if provided else run_cfg.checkpoint_file`).
+  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode). When `--retry-failed` is provided, rejects `glossary` mode (`parser.error`), verifies the report file exists, and validates it with `load_failed_entries_report()` before any logging setup. Explicit `--resume`/`--checkpoint-file` are rejected in `glossary` mode, and explicit `--resume` cannot combine with `--retry-failed`.
   3. Calls `logger.enable_file_logging()` **only after all validation succeeds** (so `--help`, bad CLI flags, and missing/malformed failed reports never create `logs/`).
 - **Output setup & context loading**:
   - Skips creating `output_dir/(json, details, pairs)` in `glossary` mode.
@@ -462,11 +478,15 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - **Targeted retry branch (`--retry-failed`)**:
   - Loads existing `translation_details.json` (`_load_existing_details()`) and `translation_pairs.txt` lines safely, aborting with an error log if either is unreadable/malformed.
   - Calls `retry_failed_entries()` with the active engine, loaded glossary/cache/flowchart/matrix, route overrides, and a fresh validation/failure `run_stats` dict; atomically rewrites `translation_details.json`, updates recovered non-contextual pairs in place via `_apply_recovered_pairs()` (escaped `original=translated`, replacing matching lines or appending new ones while preserving successful lines/order), atomically rewrites `translation_pairs.txt`, and calls `write_failed_entries_report()` on the loaded report path (updating remaining failures or unlinking the report when empty).
-  - Logs recovered/still-failed counts and validation stats, then returns without running the producer-consumer pipeline.
+  - Logs recovered/still-failed counts and validation stats, then returns without running the producer-consumer pipeline or touching checkpoints.
+- **Checkpoint setup**:
+  - Resolves `checkpoint_path = checkpoint_file_arg or base_output_dir / "state" / CHECKPOINT_FILENAME`, constructs `CheckpointManager(checkpoint_path, mode=mode, resume=resume_enabled, flush_interval=run_cfg.checkpoint_interval)`, and immediately force-flushes initial/resumed state (overwriting stale state on fresh runs).
+  - Initializes `run_stats` (including `"resumed": 0`), loads remaining caches concurrently via `asyncio.gather()`, and passes `checkpoint` through `file_consumer()` -> `process_json_file()` with the shared `failed_entries` list.
 - **Pipeline execution & persistence**:
-  - Loads remaining caches concurrently via `asyncio.gather()`.
-  - Launches `producer_task` and `consumer_task` with a shared `failed_entries` list, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
-  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), initializes/aggregates `run_stats` keys including `validation_warnings`, `validation_retries`, and `validation_failures`, then calls `write_failed_entries_report(base_output_dir / "failed_entries.json", failed_entries, mode)` (writing only when failures exist, otherwise removing stale reports; write errors log and continue), and logs `logger.run_summary(...)` plus written artifact paths.
+  - Launches `producer_task` and `consumer_task`, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
+  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), then calls `write_failed_entries_report(base_output_dir / "failed_entries.json", failed_entries, mode)` (writing only when failures exist, otherwise removing stale reports; write errors log and continue).
+  - Logs a warning and retains the checkpoint when `checkpoint.has_errors` is true (file exception or any failed entry); otherwise clears it atomically after clean completion.
+  - Logs `logger.run_summary(...)`, written artifact paths, and resumed-entry count when nonzero.
 
 ---
 

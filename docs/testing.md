@@ -1,6 +1,6 @@
 # Testing & QA Guide
 
-This guide covers how to run the automated test, lint, type-check, and pre-commit suites for `lom-vie-translate`, catalogs all 131 collected tests (115 test functions) across the 11 test modules, and documents the testing architecture and patterns used across `tests/`.
+This guide covers how to run the automated test, lint, type-check, and pre-commit suites for `lom-vie-translate`, catalogs all 137 collected tests (121 test functions) across the 11 test modules, and documents the testing architecture and patterns used across `tests/`.
 
 > **Strict Environment Rule:** Always execute `pytest`, `ruff`, `mypy`, and `pre-commit` via `.venv/bin/...` or `uv run ...`. Never invoke system `python`, `python3`, or `pip` directly.
 
@@ -63,11 +63,11 @@ Because `asyncio_mode = "auto"` is configured in `pyproject.toml`, `async def te
 
 ---
 
-## 2. Complete Testcase Catalog (11 Files, 115 Test Functions / 131 Collected Tests)
+## 2. Complete Testcase Catalog (11 Files, 121 Test Functions / 137 Collected Tests)
 
-All 131 collected tests across 115 test functions below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required). Numbered rows list test functions; `test_validate_commit_message_rejects_invalid_subjects` and `test_output_existence_rejects_placeholders` are each parametrized over 9 cases, accounting for the difference between 115 functions and 131 collected tests.
+All 137 collected tests across 121 test functions below run completely offline (no live LLM API keys and no real `Mortal_Data/` game installation are required). Numbered rows list test functions; `test_validate_commit_message_rejects_invalid_subjects` and `test_output_existence_rejects_placeholders` are each parametrized over 9 cases, accounting for the difference between 121 functions and 137 collected tests.
 
-### 2.1 `tests/test_config.py` (10 tests)
+### 2.1 `tests/test_config.py` (11 tests)
 
 Validates Pydantic v2 TOML schema loading (including `[validation]` defaults and constraints), route validation, key fallback semantics, model ID resolution, CLI route overrides, and zero import-time side effects in `src/config.py`.
 
@@ -83,34 +83,40 @@ Validates Pydantic v2 TOML schema loading (including `[validation]` defaults and
 | 8 | `test_resolve_task_routes_with_overrides_and_deduplication` | CLI overrides (`provider`, `tier`, `model`) prepend the overridden route, deduplicate matching fallbacks, preserve non-duplicate fallbacks, and raise `ValueError` on invalid tiers or unknown tasks. |
 | 9 | `test_import_src_config_has_zero_side_effects` | Importing `src.config` in a clean subprocess inside an empty temp directory (no `config.toml`, no `.env`, no `LOM_CONFIG_FILE`) exits 0 and creates zero files or directories. |
 | 10 | `test_validation_config_defaults_template_and_constraints` | Loads `config.toml.template` and verifies `ValidationConfig` defaults (`enabled=true`, `auto_heal=true`, `soft_max_retries=2`, all 7 validator toggles `true`, thresholds `0.3`/`6.0`/`6`/`60`), confirms configs without `[validation]` default to `ValidationConfig()`, accepts valid custom values, and raises `ValidationError` for invalid retry counts, ratio bounds (`0`, `>1`, `<1`, `min >= max`), and char thresholds `< 1`. |
+| 11 | `test_checkpoint_config_defaults_template_and_constraints` | Loads `config.toml.template` and verifies checkpoint defaults (`checkpoint_file=None`, `checkpoint_interval=10`, `resume=False`), confirms `RunConfig()` defaults match, and raises `ValidationError` for `checkpoint_interval=0`. |
 
-### 2.2 `tests/test_file_processor.py` (21 tests)
+### 2.2 `tests/test_file_processor.py` (26 tests)
 
-Validates async entry/file processing, multiline caching, failure-safe caching, both JSON entry schemas, `file_producer` language detection, `TranslationLogger` summary math, context-safe caching, flowchart script ordering + sliding dialogue window, validation stats/warning propagation, marker/glossary context hand-off, failed-validation cache protection, failed-entry report export/retry workflows, atomic failure preservation, and CLI flowchart/retry flags in `src/file_processor.py`, `src/main.py`, and `src/logger.py`.
+Validates async entry/file processing, multiline caching, failure-safe caching, both JSON entry schemas, `file_producer` language detection, `TranslationLogger` summary math, context-safe caching, flowchart script ordering + sliding dialogue window, validation stats/warning propagation, marker/glossary context hand-off, failed-validation cache protection, failed-entry report export/retry workflows, atomic failure preservation, crash-safe checkpoint/resume recovery, and CLI flowchart/retry/resume flags in `src/file_processor.py`, `src/main.py`, and `src/logger.py`.
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 11 | `test_multiline_cache_hit_preserves_newlines_and_skips_duplicate_llm_call` | Identical multiline entries reuse `translation_pairs` raw strings without a duplicate LLM call, increment `from_pairs`, and preserve real `\n` (not literal `\\n`) in output JSON. |
-| 12 | `test_failed_translation_increments_failed_stat_and_is_not_cached` | When `TranslationEngine.translate_text` returns `succeeded=False`, `run_stats["failed"]` increments, original text is preserved, and the failed string is never written to `translate_pairs` so subsequent identical entries retry the engine. |
-| 13 | `test_process_and_store_results_supports_array_and_direct_list_in_improve_mode` | `_process_and_store_results` in `improve` mode matches raw translations cleanly for both `entries.Array` and direct `entries` list JSON schemas, trimming raw text into `translation_details` records. |
-| 14 | `test_file_producer_skips_english_and_queues_late_language_chinese` | `file_producer` fast-skips `English`, fast-queues `ChineseSimplified`, falls back to full JSON parse when `"Language"` appears past byte 4096 (queuing late `ChineseSimplified` and skipping late `Japanese`). |
-| 15 | `test_logger_run_summary_math_and_no_implicit_logs_dir` | `TranslationLogger.run_summary` computes `New Translations` accurately, clamps negative totals to `0`, and creates no `logs/` directory unless `enable_file_logging()` is explicitly called. |
-| 16 | `test_context_safe_caching_prevents_cross_speaker_collision_and_keeps_pairs_clean` | Identical Chinese dialogue spoken by different characters in story context uses per-file `contextual_pairs` (`{Name}::{Original}`) so speakers never collide, keeps shared `translate_pairs` clean of contextual entries, and still caches non-contextual UI entries normally. |
-| 17 | `test_process_json_file_flowchart_execution_order_and_sliding_window` | Mapped `Story/` entries execute in flowchart order (`L1 -> L2 -> L3`) regardless of source JSON order, inject live `prev_lines` (`Original => Translated`) and `next_lines` lookahead within `dialogue_window`, run unmapped UI entries alongside, and restore exact original `entries_list` index order in output JSON and `all_data_dict`. |
-| 18 | `test_process_json_file_improve_mode_with_flowchart_uses_context_aware_rule` | `improve` mode with an active flowchart switches Rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` (excluding `IMPROVE_RULE_PROMPT`), preprocesses raw linebreaks into `[|][||]`, and records original/raw/translated details accurately. |
-| 19 | `test_config_and_main_cli_flowchart_flags_and_validation` | `RunConfig` defaults (`flowchart_file=None`, `relationship_file=None`, `dialogue_window=4`), CLI parsing of `-ff`/`-rf`/`-dw`, and `SystemExit` on a missing explicit `--flowchart-file` before creating `logs/`. |
-| 20 | `test_process_entry_validation_failure_not_cached_and_stats_propagated` | A failed hard-validation result increments `run_stats["failed"]`, `validation_failures`, and `validation_retries`, logs warnings, returns the failed/original payload, and leaves both `translation_pairs` and `contextual_pairs` empty. |
-| 21 | `test_process_entry_accepted_validation_warnings_cached_and_counted` | A succeeded `soft_accepted` result increments `validation_warnings` and `validation_retries`, logs accepted warnings, and caches the translation in `translation_pairs` without counting a failure. |
-| 22 | `test_process_entry_passes_marker_original_and_glossary_context` | Verifies `process_entry()` ensures marker-space `original_text` via `preprocess_text()` and forwards `glossary_matches` from dict `prompt_data` or defaults to `[]` when absent / `prompt_data=None`. |
-| 23 | `test_process_entry_real_engine_hard_exhaustion_returns_original_and_never_caches` | Runs a real `TranslationEngine` with mocked LiteLLM always returning `Xin chào{title}` for source `你好{title}\n再见`; two attempts exhaust hard validation, return original text with `succeeded=False`, increment failed/validation stats, poison neither cache, and a repeat call invokes the LLM again. |
-| 24 | `test_process_json_file_atomic_write_preserves_existing_output_on_failure` | With `os.replace` patched to fail, `process_json_file` leaves a pre-existing output JSON untouched, leaves no `.tmp` files, and does not record translation details from the failed run. |
-| 25 | `test_process_entry_failure_record_includes_route_mode_task_and_index` | A failed `process_entry()` appends a structured failure record containing `File`, `Index`, `Name`, `Original`, `Mode`, `Task`, `Route` (from `last_route`), `Error`, `ValidationOutcome`, `ValidationRetries`, and `ValidationWarnings`. |
-| 26 | `test_failed_entries_report_round_trip_validation_and_clear` | `write_failed_entries_report()` atomically writes the `Mode`/`FailedCount`/`Entries` schema with no temp leftovers, accepts top-level list reports on load, rejects malformed records, and removes the report when failures are empty. |
-| 27 | `test_retry_failed_entries_recovers_only_failed_and_preserves_success` | `retry_failed_entries()` reprocesses only the reported failed entry (1 LLM call), updates that per-file output atomically while preserving successful translations/order, updates matching details, returns recovered pairs, and leaves no `.tmp` files. |
-| 28 | `test_retry_failed_entries_exhausted_failures_remain_uncached_and_recorded` | An exhausted retry returns updated failure metadata with route/validation details, leaves output/details untouched, increments failed/validation stats, and retries the LLM again on a second attempt because failures are never cached. |
-| 29 | `test_main_cli_retry_failed_flag_and_invalid_report_validation` | Parses `--retry-failed <path>` in `build_parser()`, rejects missing or malformed reports with `SystemExit` before creating `logs/`, and verifies CLI help integration. |
-| 30 | `test_main_retry_failed_updates_outputs_atomically_and_clears_report` | End-to-end `main_async --retry-failed` with mocked completion updates only the failed output entry, preserves successful per-file JSON/details/pairs lines, appends the recovered pair, clears the report, and skips pre-flight glossary sync. |
-| 31 | `test_main_normal_run_writes_failed_report_and_clears_after_success` | Normal `main_async` writes `<output_dir>/failed_entries.json` with source/route/error metadata on failure while keeping failed text out of pairs, then removes the stale report on a subsequent clean run. |
+| 12 | `test_multiline_cache_hit_preserves_newlines_and_skips_duplicate_llm_call` | Identical multiline entries reuse `translation_pairs` raw strings without a duplicate LLM call, increment `from_pairs`, and preserve real `\n` (not literal `\\n`) in output JSON. |
+| 13 | `test_failed_translation_increments_failed_stat_and_is_not_cached` | When `TranslationEngine.translate_text` returns `succeeded=False`, `run_stats["failed"]` increments, original text is preserved, and the failed string is never written to `translate_pairs` so subsequent identical entries retry the engine. |
+| 14 | `test_process_and_store_results_supports_array_and_direct_list_in_improve_mode` | `_process_and_store_results` in `improve` mode matches raw translations cleanly for both `entries.Array` and direct `entries` list JSON schemas, trimming raw text into `translation_details` records. |
+| 15 | `test_file_producer_skips_english_and_queues_late_language_chinese` | `file_producer` fast-skips `English`, fast-queues `ChineseSimplified`, falls back to full JSON parse when `"Language"` appears past byte 4096 (queuing late `ChineseSimplified` and skipping late `Japanese`). |
+| 16 | `test_logger_run_summary_math_and_no_implicit_logs_dir` | `TranslationLogger.run_summary` computes `New Translations` accurately, clamps negative totals to `0`, and creates no `logs/` directory unless `enable_file_logging()` is explicitly called. |
+| 17 | `test_context_safe_caching_prevents_cross_speaker_collision_and_keeps_pairs_clean` | Identical Chinese dialogue spoken by different characters in story context uses per-file `contextual_pairs` (`{Name}::{Original}`) so speakers never collide, keeps shared `translate_pairs` clean of contextual entries, and still caches non-contextual UI entries normally. |
+| 18 | `test_process_json_file_flowchart_execution_order_and_sliding_window` | Mapped `Story/` entries execute in flowchart order (`L1 -> L2 -> L3`) regardless of source JSON order, inject live `prev_lines` (`Original => Translated`) and `next_lines` lookahead within `dialogue_window`, run unmapped UI entries alongside, and restore exact original `entries_list` index order in output JSON and `all_data_dict`. |
+| 19 | `test_process_json_file_improve_mode_with_flowchart_uses_context_aware_rule` | `improve` mode with an active flowchart switches Rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` (excluding `IMPROVE_RULE_PROMPT`), preprocesses raw linebreaks into `[|][||]`, and records original/raw/translated details accurately. |
+| 20 | `test_config_and_main_cli_flowchart_flags_and_validation` | `RunConfig` defaults (`flowchart_file=None`, `relationship_file=None`, `dialogue_window=4`), CLI parsing of `-ff`/`-rf`/`-dw`, and `SystemExit` on a missing explicit `--flowchart-file` before creating `logs/`. |
+| 21 | `test_process_entry_validation_failure_not_cached_and_stats_propagated` | A failed hard-validation result increments `run_stats["failed"]`, `validation_failures`, and `validation_retries`, logs warnings, returns the failed/original payload, and leaves both `translation_pairs` and `contextual_pairs` empty. |
+| 22 | `test_process_entry_accepted_validation_warnings_cached_and_counted` | A succeeded `soft_accepted` result increments `validation_warnings` and `validation_retries`, logs accepted warnings, and caches the translation in `translation_pairs` without counting a failure. |
+| 23 | `test_process_entry_passes_marker_original_and_glossary_context` | Verifies `process_entry()` ensures marker-space `original_text` via `preprocess_text()` and forwards `glossary_matches` from dict `prompt_data` or defaults to `[]` when absent / `prompt_data=None`. |
+| 24 | `test_process_entry_real_engine_hard_exhaustion_returns_original_and_never_caches` | Runs a real `TranslationEngine` with mocked LiteLLM always returning `Xin chào{title}` for source `你好{title}\n再见`; two attempts exhaust hard validation, return original text with `succeeded=False`, increment failed/validation stats, poison neither cache, and a repeat call invokes the LLM again. |
+| 25 | `test_process_json_file_atomic_write_preserves_existing_output_on_failure` | With `os.replace` patched to fail, `process_json_file` leaves a pre-existing output JSON untouched, leaves no `.tmp` files, and does not record translation details from the failed run. |
+| 26 | `test_process_entry_failure_record_includes_route_mode_task_and_index` | A failed `process_entry()` appends a structured failure record containing `File`, `Index`, `Name`, `Original`, `Mode`, `Task`, `Route` (from `last_route`), `Error`, `ValidationOutcome`, `ValidationRetries`, and `ValidationWarnings`. |
+| 27 | `test_failed_entries_report_round_trip_validation_and_clear` | `write_failed_entries_report()` atomically writes the `Mode`/`FailedCount`/`Entries` schema with no temp leftovers, accepts top-level list reports on load, rejects malformed records, and removes the report when failures are empty. |
+| 28 | `test_retry_failed_entries_recovers_only_failed_and_preserves_success` | `retry_failed_entries()` reprocesses only the reported failed entry (1 LLM call), updates that per-file output atomically while preserving successful translations/order, updates matching details, returns recovered pairs, and leaves no `.tmp` files. |
+| 29 | `test_retry_failed_entries_exhausted_failures_remain_uncached_and_recorded` | An exhausted retry returns updated failure metadata with route/validation details, leaves output/details untouched, increments failed/validation stats, and retries the LLM again on a second attempt because failures are never cached. |
+| 30 | `test_main_cli_retry_failed_flag_and_invalid_report_validation` | Parses `--retry-failed <path>` in `build_parser()`, rejects missing or malformed reports with `SystemExit` before creating `logs/`, and verifies CLI help integration. |
+| 31 | `test_main_retry_failed_updates_outputs_atomically_and_clears_report` | End-to-end `main_async --retry-failed` with mocked completion updates only the failed output entry, preserves successful per-file JSON/details/pairs lines, appends the recovered pair, clears the report, and skips pre-flight glossary sync. |
+| 32 | `test_main_normal_run_writes_failed_report_and_clears_after_success` | Normal `main_async` writes `<output_dir>/failed_entries.json` with source/route/error metadata on failure while keeping failed text out of pairs, then removes the stale report on a subsequent clean run. |
+| 33 | `test_checkpoint_mid_file_interruption_resume_reuses_completed_entries` | Interrupts `process_json_file` with `CancelledError` after the first story entry, verifies only that success is recorded under `Files.story.json.Entries` and isolated in `Cache.Contextual` (shared cache empty, no partial output JSON), then resumes with a fresh `CheckpointManager`: only `Story/S1_L2` calls the LLM, the live dialogue window contains the resumed translation, final output/details/pairs match an uninterrupted baseline, and file `Completed=true`. |
+| 34 | `test_checkpoint_failed_entries_never_marked_completed_and_complete_file_skips` | Mixed success/failure file records only `UI/Ok` (shared cache includes only `确认`, not `重试`), marks file `Completed=false`, and sets `has_errors=True`; resume retries only `UI/Fail`, then a subsequent resume skips the fully completed file with 0 LLM calls while reproducing output/details/pairs. |
+| 35 | `test_checkpoint_missing_corrupt_and_mode_mismatch_recovery` | Missing, malformed, and wrong-mode checkpoint files log warnings and start fresh; `flush(force=True)` writes a valid empty schema; unsupported checkpoint version raises `ValueError` from `load_checkpoint_state`. |
+| 36 | `test_main_cli_resume_skips_checkpoint_entries_and_clears_file` | Parses `--resume --checkpoint-file`, rejects `-m glossary --resume` before creating `logs/`, runs `main_async --resume` with a partial checkpoint, makes exactly one LLM call for the missing entry, rebuilds outputs/details/pairs with resumed translation, and removes the checkpoint after clean completion with no `.tmp` leftovers. |
+| 37 | `test_main_resume_missing_and_corrupt_checkpoint_recovers_fresh` | `main_async --resume` with a missing checkpoint and with a corrupt custom `--checkpoint-file` both warn, process the input via one LLM call, write outputs, and clear the checkpoint after clean completion. |
 
 ### 2.3 `tests/test_glossary_and_utils.py` (15 tests)
 
@@ -118,21 +124,21 @@ Validates text preprocessing/postprocessing, JSON schema parsing, sync/async glo
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 32 | `test_preprocess_and_postprocess_preserve_markers_and_linebreaks` | `preprocess_text` converts `\r`/`\n` to `[|]`/`[||]` while keeping `{{0:N0}}`, `{title}`, `[{0}]`, and existing markers intact; `postprocess_text` strips wrapper noise (`**`, `Đây là bản dịch:\n`), restores real `\r`/`\n` when `for_json=True`, and escapes literal `\r`/`\n` when `for_json=False`. |
-| 33 | `test_parse_json_entries_array_direct_and_missing` | `parse_json_entries` handles `entries.Array` (`is_array=True`), direct `entries` list (`is_array=False`), empty containers, `None`, and malformed dicts safely. |
-| 34 | `test_load_glossary_sync_and_async_all_formats` | `load_glossary` and `load_glossary_async` load JSON list, JSON dict (populating both `name_to_translated` and `original_to_translated`), and `.txt` (`orig=trans`, ignoring malformed lines), and raise `FileNotFoundError` for missing explicit files. |
-| 35 | `test_find_original_matches_longest_first` | `find_original_matches` returns matching glossary terms sorted longest-first and returns `[]` for empty text or empty/`None` glossaries. |
-| 36 | `test_find_original_matches_parity_with_linear_reference` | Cached Aho-Corasick matching exactly mirrors the legacy linear substring scan for overlapping/substring terms, same-length insertion-order ties, duplicate translations, empty keys, empty/`None` glossaries, empty text, and no-match inputs. |
-| 37 | `test_find_original_matches_large_glossary_duplicates_and_repeats` | A 1,200-term synthetic glossary plus overlapping terms yields exact linear parity, deduplicates repeated occurrences of each term while keeping duplicate translation values and longest-first ordering. |
-| 38 | `test_find_original_matches_cache_reuse_and_invalidation` | Repeated calls reuse the cached automaton (one build), while in-place value mutation, term addition, and term deletion each trigger automatic rebuild and updated matches. |
-| 39 | `test_import_src_glossary_has_zero_side_effects` | Importing `src.glossary` in a clean subprocess inside an empty temp directory exits 0, constructs no automaton at import (`_AUTOMATON_CACHE` empty), and creates zero files/directories. |
-| 40 | `test_atomic_write_helpers_utf8_json_and_permissions` | Sync `atomic_write_json`/`atomic_write_text` create parent directories, emit UTF-8 with `ensure_ascii=False` and expected indentation, preserve exact line endings and existing file permissions, and leave no `.tmp` files. |
-| 41 | `test_atomic_write_preserves_target_and_cleans_temp_on_failure` | Serialization failure (`TypeError`) and simulated `os.replace` failure leave the previous target files intact and remove temporary files. |
-| 42 | `test_async_atomic_write_helpers_utf8_json_and_failure_cleanup` | Async helpers write UTF-8 JSON/text and, on simulated `os.replace` failure, preserve the previous file with no temp leftovers. |
-| 43 | `test_atomic_output_writers_leave_no_temp_files_and_are_failure_safe` | `StoryFlowchart.to_json_file`, `RelationshipMatrix.to_json_file`, and `_persist_synced_glossary` write cleanly with no `.tmp` files and preserve sentinel targets for JSON/TXT outputs when replace fails. |
-| 44 | `test_build_translation_prompt_numbering_and_optional_sections` | `build_translation_prompt` includes rules 1–8 in `translate` mode (omitting rule 9 and raw section) and appends rule 9 (`IMPROVE_RULE_PROMPT`) plus raw reference section in `improve` mode, conditionally rendering glossary terms. |
-| 45 | `test_build_translation_prompt_with_story_context_translate_and_improve` | Whitespace-only `story_context` preserves backward compatibility; non-empty `story_context` inserts the context block before glossary and target text, and switches rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` when `raw_translation` is also present. |
-| 46 | `test_prepare_prompt_data_raw_preprocessing_and_story_context` | `prepare_prompt_data` normalizes raw translations consistently with `original_text`, attaches scene/branch/ending/speaker/mood/listener/pronoun headers from `StoryFlowchart` and `RelationshipMatrix`, sets `prev_keys`/`next_keys`, and keeps unmapped UI entries clean. |
+| 38 | `test_preprocess_and_postprocess_preserve_markers_and_linebreaks` | `preprocess_text` converts `\r`/`\n` to `[|]`/`[||]` while keeping `{{0:N0}}`, `{title}`, `[{0}]`, and existing markers intact; `postprocess_text` strips wrapper noise (`**`, `Đây là bản dịch:\n`), restores real `\r`/`\n` when `for_json=True`, and escapes literal `\r`/`\n` when `for_json=False`. |
+| 39 | `test_parse_json_entries_array_direct_and_missing` | `parse_json_entries` handles `entries.Array` (`is_array=True`), direct `entries` list (`is_array=False`), empty containers, `None`, and malformed dicts safely. |
+| 40 | `test_load_glossary_sync_and_async_all_formats` | `load_glossary` and `load_glossary_async` load JSON list, JSON dict (populating both `name_to_translated` and `original_to_translated`), and `.txt` (`orig=trans`, ignoring malformed lines), and raise `FileNotFoundError` for missing explicit files. |
+| 41 | `test_find_original_matches_longest_first` | `find_original_matches` returns matching glossary terms sorted longest-first and returns `[]` for empty text or empty/`None` glossaries. |
+| 42 | `test_find_original_matches_parity_with_linear_reference` | Cached Aho-Corasick matching exactly mirrors the legacy linear substring scan for overlapping/substring terms, same-length insertion-order ties, duplicate translations, empty keys, empty/`None` glossaries, empty text, and no-match inputs. |
+| 43 | `test_find_original_matches_large_glossary_duplicates_and_repeats` | A 1,200-term synthetic glossary plus overlapping terms yields exact linear parity, deduplicates repeated occurrences of each term while keeping duplicate translation values and longest-first ordering. |
+| 44 | `test_find_original_matches_cache_reuse_and_invalidation` | Repeated calls reuse the cached automaton (one build), while in-place value mutation, term addition, and term deletion each trigger automatic rebuild and updated matches. |
+| 45 | `test_import_src_glossary_has_zero_side_effects` | Importing `src.glossary` in a clean subprocess inside an empty temp directory exits 0, constructs no automaton at import (`_AUTOMATON_CACHE` empty), and creates zero files/directories. |
+| 46 | `test_atomic_write_helpers_utf8_json_and_permissions` | Sync `atomic_write_json`/`atomic_write_text` create parent directories, emit UTF-8 with `ensure_ascii=False` and expected indentation, preserve exact line endings and existing file permissions, and leave no `.tmp` files. |
+| 47 | `test_atomic_write_preserves_target_and_cleans_temp_on_failure` | Serialization failure (`TypeError`) and simulated `os.replace` failure leave the previous target files intact and remove temporary files. |
+| 48 | `test_async_atomic_write_helpers_utf8_json_and_failure_cleanup` | Async helpers write UTF-8 JSON/text and, on simulated `os.replace` failure, preserve the previous file with no temp leftovers. |
+| 49 | `test_atomic_output_writers_leave_no_temp_files_and_are_failure_safe` | `StoryFlowchart.to_json_file`, `RelationshipMatrix.to_json_file`, and `_persist_synced_glossary` write cleanly with no `.tmp` files and preserve sentinel targets for JSON/TXT outputs when replace fails. |
+| 50 | `test_build_translation_prompt_numbering_and_optional_sections` | `build_translation_prompt` includes rules 1–8 in `translate` mode (omitting rule 9 and raw section) and appends rule 9 (`IMPROVE_RULE_PROMPT`) plus raw reference section in `improve` mode, conditionally rendering glossary terms. |
+| 51 | `test_build_translation_prompt_with_story_context_translate_and_improve` | Whitespace-only `story_context` preserves backward compatibility; non-empty `story_context` inserts the context block before glossary and target text, and switches rule 9 to `CONTEXT_AWARE_IMPROVE_RULE_PROMPT` when `raw_translation` is also present. |
+| 52 | `test_prepare_prompt_data_raw_preprocessing_and_story_context` | `prepare_prompt_data` normalizes raw translations consistently with `original_text`, attaches scene/branch/ending/speaker/mood/listener/pronoun headers from `StoryFlowchart` and `RelationshipMatrix`, sets `prev_keys`/`next_keys`, and keeps unmapped UI entries clean. |
 
 ### 2.4 `tests/test_glossary_autocheck.py` (8 tests)
 
@@ -140,14 +146,14 @@ Validates structured 4-category glossary candidate extraction, 3-way pre-flight 
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 47 | `test_extract_game_glossary_candidates_all_categories_and_paired_context` | Extracts all 4 categories (`characters`, `martial_arts`, `locations`, `items_lore`) across both JSON formats plus flowchart characters, attaches paired bios/titles/descriptions/facility effects (filtering placeholder `【效果】`), and skips English files, `Story/` lines, anonymous names, `{title}` placeholders, blanks, numbers, punctuation, and `narrative`. |
-| 48 | `test_autocheck_in_sync_preservation_zero_llm_calls` | When all candidates are already in sync, `autocheck_and_sync_glossary` makes 0 LLM calls, preserves custom/manual glossary entries, and writes the companion `.txt` glossary. |
-| 49 | `test_autocheck_outdated_term_detection_invalidates_and_retranslates` | Detects when an existing entry's `Original` Chinese text changed, invalidates the stale mapping, re-translates only the outdated entry with paired description context, and removes the stale key from both JSON and TXT outputs. |
-| 50 | `test_autocheck_missing_terms_waves_submatches_and_failure_safety` | Reuses curated `CURATED_CHARACTERS` deterministically without LLM calls, translates characters (Wave 1) before martial arts/items (Wave 2) so compound terms receive standardized sub-term matches, deduplicates identical Chinese terms to 1 LLM call, and ensures failed (`succeeded=False`) or blank LLM outputs never poison glossary maps or disk files. |
-| 51 | `test_build_glossary_term_prompt_formats_optional_sections` | `build_glossary_term_prompt` formats category metadata, optional context block, standardized sub-term list, and target term cleanly. |
-| 52 | `test_autocheck_syncs_flowchart_and_relationship_matrix_with_anonymous_safeguard` | Syncs translated character `vi_name` into both `story_flowchart.json` and `relationship_matrix.json` in clean UTF-8 (no `\u` escapes) while guaranteeing anonymous characters (`？？？`, `蒙面人`) are never populated even if a glossary contains bogus entries for them. |
-| 53 | `test_main_async_glossary_mode_auto_preflight_and_no_auto_glossary` | End-to-end `main_async` tests for: (a) `-m glossary` creating a new glossary + syncing flowchart/matrix without creating `output_dir`, (b) `-m translate` auto-running pre-flight sync and hitting newly synced glossary terms, and (c) `--no-auto-glossary` skipping sync and leaving existing glossary files untouched. |
-| 54 | `test_main_async_glossary_fallback_to_translate_task_and_improve_autosync` | Verifies `-m glossary` falls back from `improve_glossary` to `translate` when `[tasks.improve_glossary]` is absent, and `-m improve` runs automatic pre-flight glossary sync when `auto_sync_glossary = true`. |
+| 53 | `test_extract_game_glossary_candidates_all_categories_and_paired_context` | Extracts all 4 categories (`characters`, `martial_arts`, `locations`, `items_lore`) across both JSON formats plus flowchart characters, attaches paired bios/titles/descriptions/facility effects (filtering placeholder `【效果】`), and skips English files, `Story/` lines, anonymous names, `{title}` placeholders, blanks, numbers, punctuation, and `narrative`. |
+| 54 | `test_autocheck_in_sync_preservation_zero_llm_calls` | When all candidates are already in sync, `autocheck_and_sync_glossary` makes 0 LLM calls, preserves custom/manual glossary entries, and writes the companion `.txt` glossary. |
+| 55 | `test_autocheck_outdated_term_detection_invalidates_and_retranslates` | Detects when an existing entry's `Original` Chinese text changed, invalidates the stale mapping, re-translates only the outdated entry with paired description context, and removes the stale key from both JSON and TXT outputs. |
+| 56 | `test_autocheck_missing_terms_waves_submatches_and_failure_safety` | Reuses curated `CURATED_CHARACTERS` deterministically without LLM calls, translates characters (Wave 1) before martial arts/items (Wave 2) so compound terms receive standardized sub-term matches, deduplicates identical Chinese terms to 1 LLM call, and ensures failed (`succeeded=False`) or blank LLM outputs never poison glossary maps or disk files. |
+| 57 | `test_build_glossary_term_prompt_formats_optional_sections` | `build_glossary_term_prompt` formats category metadata, optional context block, standardized sub-term list, and target term cleanly. |
+| 58 | `test_autocheck_syncs_flowchart_and_relationship_matrix_with_anonymous_safeguard` | Syncs translated character `vi_name` into both `story_flowchart.json` and `relationship_matrix.json` in clean UTF-8 (no `\u` escapes) while guaranteeing anonymous characters (`？？？`, `蒙面人`) are never populated even if a glossary contains bogus entries for them. |
+| 59 | `test_main_async_glossary_mode_auto_preflight_and_no_auto_glossary` | End-to-end `main_async` tests for: (a) `-m glossary` creating a new glossary + syncing flowchart/matrix without creating `output_dir`, (b) `-m translate` auto-running pre-flight sync and hitting newly synced glossary terms, and (c) `--no-auto-glossary` skipping sync and leaving existing glossary files untouched. |
+| 60 | `test_main_async_glossary_fallback_to_translate_task_and_improve_autosync` | Verifies `-m glossary` falls back from `improve_glossary` to `translate` when `[tasks.improve_glossary]` is absent, and `-m improve` runs automatic pre-flight glossary sync when `auto_sync_glossary = true`. |
 
 ### 2.5 `tests/test_improve_glossary.py` (2 tests)
 
@@ -155,8 +161,8 @@ Validates the standalone glossary refinement utility in `tool/improve_glossary.p
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 55 | `test_improve_glossary_prompts_passes_task_and_dict_prompt_data` | Skips empty-`Original` rows, falls back to `Original` when `Name` is blank, passes `task_name="improve_glossary"`, CLI route overrides, and dict-shaped `prompt_data` containing rule 9 (`build_translation_prompt`), and returns `Name`/`Original`/`RawTranslated`/`Translated` dicts. |
-| 56 | `test_improve_glossary_prompts_integrates_with_translation_engine` | Integrates `improve_glossary_prompts` with a real `TranslationEngine` backed by mocked `litellm.acompletion`, verifying prompt contents and `num_retries=0`. |
+| 61 | `test_improve_glossary_prompts_passes_task_and_dict_prompt_data` | Skips empty-`Original` rows, falls back to `Original` when `Name` is blank, passes `task_name="improve_glossary"`, CLI route overrides, and dict-shaped `prompt_data` containing rule 9 (`build_translation_prompt`), and returns `Name`/`Original`/`RawTranslated`/`Translated` dicts. |
+| 62 | `test_improve_glossary_prompts_integrates_with_translation_engine` | Integrates `improve_glossary_prompts` with a real `TranslationEngine` backed by mocked `litellm.acompletion`, verifying prompt contents and `num_retries=0`. |
 
 ### 2.6 `tests/test_relationship_matrix.py` (3 tests)
 
@@ -164,9 +170,9 @@ Validates wuxia Vietnamese *xưng hô* (pronoun) matrix building, stage resoluti
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 57 | `test_build_matrix_from_flowchart_ranks_pairs_and_curated_rules` | Ranks `(speaker -> listener)` pairs by descending interaction frequency, applies `glossary_name_map` overrides, attaches curated multi-stage pronoun rules (e.g., `player->girl6`), tracks `scripts_with_deltas`, and generates sensible wuxia defaults for non-curated NPC pairs. |
-| 58 | `test_resolve_pair_across_stages_and_script_stage_map` | Verifies full resolution precedence: `script_id#branch_path` > `script_id` > branch-path stage keyword > `default`, plus variant character ID fallback (`girl6_2 -> girl6`) and `None` for unknown pairs. |
-| 59 | `test_relationship_matrix_json_roundtrip_and_cli_with_llm_enrich` | Tests `tool.build_relationship_matrix.main` UTF-8 JSON roundtrip (no `\u` escapes) and `--enrich-with-llm` using mocked `litellm.acompletion` to update non-curated pair rules (`player->npc_elder`). |
+| 63 | `test_build_matrix_from_flowchart_ranks_pairs_and_curated_rules` | Ranks `(speaker -> listener)` pairs by descending interaction frequency, applies `glossary_name_map` overrides, attaches curated multi-stage pronoun rules (e.g., `player->girl6`), tracks `scripts_with_deltas`, and generates sensible wuxia defaults for non-curated NPC pairs. |
+| 64 | `test_resolve_pair_across_stages_and_script_stage_map` | Verifies full resolution precedence: `script_id#branch_path` > `script_id` > branch-path stage keyword > `default`, plus variant character ID fallback (`girl6_2 -> girl6`) and `None` for unknown pairs. |
+| 65 | `test_relationship_matrix_json_roundtrip_and_cli_with_llm_enrich` | Tests `tool.build_relationship_matrix.main` UTF-8 JSON roundtrip (no `\u` escapes) and `--enrich-with-llm` using mocked `litellm.acompletion` to update non-curated pair rules (`player->npc_elder`). |
 
 ### 2.7 `tests/test_story_flowchart.py` (4 tests)
 
@@ -174,10 +180,10 @@ Validates Lua story script parsing, branch state isolation, sliding context look
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 60 | `test_parse_lua_story_script_branch_isolation_and_non_sequential_keys` | Parses `stage.show`/`stage.hide`, portraits, choices (`O_*`), `if/elseif/else` branch isolation (stage state and `prev_key` do not leak across sibling branches), `checkpointmanager.Switch`, relationship/flag deltas, `SetNextScript`, and `endgamepanel.Open`. |
-| 61 | `test_parse_lua_line_types_custom_names_and_loop_safety` | Handles inline `if ... then ... end`, `for ... end` loops without corrupting branch stacks, classifies `option`/`dialogue`/`narrative`/`thought` line types, and captures `characters.SetName` custom display names. |
-| 62 | `test_story_flowchart_index_get_line_context_and_json_roundtrip` | `get_line_context` supports keys with or without `Story/` prefix, returns accurate `prev_lines`/`next_lines` windows, terminates safely on cyclic `prev_key`/`next_key` graphs, and preserves UTF-8 + index lookup across `to_json_file`/`from_json_file`. |
-| 63 | `test_extract_story_flowchart_from_synthetic_mortal_data` | Builds synthetic Unity v22 `resources.assets`, `level0`, and `globalgamemanagers.assets`, verifies preference for localized `GetStoryText` Lua scripts over older duplicates, ignores non-Chinese CSVs, merges `fungus_character_name` aliases and checkpoint titles, and tests `build_story_flowchart` and `unpack_game` CLIs (including `--skip-json` and missing-dir error handling). |
+| 66 | `test_parse_lua_story_script_branch_isolation_and_non_sequential_keys` | Parses `stage.show`/`stage.hide`, portraits, choices (`O_*`), `if/elseif/else` branch isolation (stage state and `prev_key` do not leak across sibling branches), `checkpointmanager.Switch`, relationship/flag deltas, `SetNextScript`, and `endgamepanel.Open`. |
+| 67 | `test_parse_lua_line_types_custom_names_and_loop_safety` | Handles inline `if ... then ... end`, `for ... end` loops without corrupting branch stacks, classifies `option`/`dialogue`/`narrative`/`thought` line types, and captures `characters.SetName` custom display names. |
+| 68 | `test_story_flowchart_index_get_line_context_and_json_roundtrip` | `get_line_context` supports keys with or without `Story/` prefix, returns accurate `prev_lines`/`next_lines` windows, terminates safely on cyclic `prev_key`/`next_key` graphs, and preserves UTF-8 + index lookup across `to_json_file`/`from_json_file`. |
+| 69 | `test_extract_story_flowchart_from_synthetic_mortal_data` | Builds synthetic Unity v22 `resources.assets`, `level0`, and `globalgamemanagers.assets`, verifies preference for localized `GetStoryText` Lua scripts over older duplicates, ignores non-Chinese CSVs, merges `fungus_character_name` aliases and checkpoint titles, and tests `build_story_flowchart` and `unpack_game` CLIs (including `--skip-json` and missing-dir error handling). |
 
 ### 2.8 `tests/test_translator.py` (14 tests)
 
@@ -185,20 +191,20 @@ Validates `TranslationEngine` multi-key rotation, keyless local calls, route fal
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 64 | `test_universal_multi_key_rotation_local_and_gemini` | Round-robin `KeyPool` rotates keys across requests identically for both `local_openai` (`LOCAL_OPENAI_API_KEYS`) and `gemini` (`GEMINI_FREE_API_KEYS`). |
-| 65 | `test_keyless_local_provider_uses_api_base_and_default_key` | Keyless `local_openai` passes `api_base`, `default_api_key="local-no-key"`, `model="openai/qwen3-14b"`, and `num_retries=0` to `litellm.acompletion`. |
-| 66 | `test_fallback_chain_recovers_on_second_route` | After exhausting `local_max_retries` on the primary route, `TranslationEngine` seamlessly falls back to the second route (`gemini.free.gemma-3-27b`) and reports `route_used`. |
-| 67 | `test_unconfigured_cloud_route_skipped_cleanly` | Cloud routes missing required API keys are skipped without calling LiteLLM; when zero routes have credentials, `litellm.acompletion` and `asyncio.sleep` are never called and `succeeded=False` is returned. |
-| 68 | `test_global_retry_cycle_recovers_after_cooldown` | When all routes fail in cycle 1, `TranslationEngine` sleeps `routes[0].quota_cooldown` seconds and succeeds on cycle 2. |
-| 69 | `test_exhausting_all_global_retries_returns_failed_result` | Exhausting all `max_global_retries + 1` cycles returns `TranslationResult(text=original, succeeded=False, route_used=None)` and strips raw API key material from `result.error`. |
-| 70 | `test_prompt_data_dict_string_default_and_num_retries_zero` | `translate_text` accepts dict `prompt_data`, raw string `prompt_data`, or `None` (falling back to `build_translation_prompt`), always passing `num_retries=0`. |
-| 71 | `test_hard_validation_failure_reprompts_with_feedback_and_recovers` | First response misses required `{title}`; engine appends Vietnamese corrective feedback while preserving the base prompt, second response passes cleanly, and `validation_retries == 1` with two LLM calls. |
-| 72 | `test_hard_validation_exhaustion_returns_original_failed_result` | Always-invalid response exhausts `local_max_retries=2`, returning original text with `succeeded=False`, `route_used=None`, `validation_outcome="hard_failed"`, `validation_retries=2`, and a `hard validation failed` error. |
-| 73 | `test_soft_validation_reprompts_then_accepts_with_warnings` | Soft CJK leakage re-prompts with corrective feedback up to `soft_max_retries=2` (3 total calls), then accepts the candidate as `soft_accepted` with structured warnings. |
-| 74 | `test_soft_validation_retry_can_converge_to_clean_output` | A soft CJK warning on the first response followed by a clean translation converges to `validation_outcome="clean"` with `validation_retries=1` and no warnings. |
-| 75 | `test_disabled_validation_and_auxiliary_opt_out_skip_validators` | `ValidationConfig(enabled=False)` skips validation (`validation_outcome="disabled"`); `validate_output=False` on an enabled engine lets aux JSON pass in one call (`"not_run"`). |
-| 76 | `test_auto_heal_integration_heals_spacing_and_preserves_markers` | Candidate with spaced `{ 0 : N0 }` and `[ | | ]` heals to marker-space `[||]`, validates clean, and post-processes to real newlines in one call. |
-| 77 | `test_auto_heal_disabled_fails_spaced_marker_artifacts` | With `auto_heal=False`, the same spaced marker/token candidate hard-fails in one call (`num_retries=0`) and returns original text as `hard_failed`. |
+| 70 | `test_universal_multi_key_rotation_local_and_gemini` | Round-robin `KeyPool` rotates keys across requests identically for both `local_openai` (`LOCAL_OPENAI_API_KEYS`) and `gemini` (`GEMINI_FREE_API_KEYS`). |
+| 71 | `test_keyless_local_provider_uses_api_base_and_default_key` | Keyless `local_openai` passes `api_base`, `default_api_key="local-no-key"`, `model="openai/qwen3-14b"`, and `num_retries=0` to `litellm.acompletion`. |
+| 72 | `test_fallback_chain_recovers_on_second_route` | After exhausting `local_max_retries` on the primary route, `TranslationEngine` seamlessly falls back to the second route (`gemini.free.gemma-3-27b`) and reports `route_used`. |
+| 73 | `test_unconfigured_cloud_route_skipped_cleanly` | Cloud routes missing required API keys are skipped without calling LiteLLM; when zero routes have credentials, `litellm.acompletion` and `asyncio.sleep` are never called and `succeeded=False` is returned. |
+| 74 | `test_global_retry_cycle_recovers_after_cooldown` | When all routes fail in cycle 1, `TranslationEngine` sleeps `routes[0].quota_cooldown` seconds and succeeds on cycle 2. |
+| 75 | `test_exhausting_all_global_retries_returns_failed_result` | Exhausting all `max_global_retries + 1` cycles returns `TranslationResult(text=original, succeeded=False, route_used=None)` and strips raw API key material from `result.error`. |
+| 76 | `test_prompt_data_dict_string_default_and_num_retries_zero` | `translate_text` accepts dict `prompt_data`, raw string `prompt_data`, or `None` (falling back to `build_translation_prompt`), always passing `num_retries=0`. |
+| 77 | `test_hard_validation_failure_reprompts_with_feedback_and_recovers` | First response misses required `{title}`; engine appends Vietnamese corrective feedback while preserving the base prompt, second response passes cleanly, and `validation_retries == 1` with two LLM calls. |
+| 78 | `test_hard_validation_exhaustion_returns_original_failed_result` | Always-invalid response exhausts `local_max_retries=2`, returning original text with `succeeded=False`, `route_used=None`, `validation_outcome="hard_failed"`, `validation_retries=2`, and a `hard validation failed` error. |
+| 79 | `test_soft_validation_reprompts_then_accepts_with_warnings` | Soft CJK leakage re-prompts with corrective feedback up to `soft_max_retries=2` (3 total calls), then accepts the candidate as `soft_accepted` with structured warnings. |
+| 80 | `test_soft_validation_retry_can_converge_to_clean_output` | A soft CJK warning on the first response followed by a clean translation converges to `validation_outcome="clean"` with `validation_retries=1` and no warnings. |
+| 81 | `test_disabled_validation_and_auxiliary_opt_out_skip_validators` | `ValidationConfig(enabled=False)` skips validation (`validation_outcome="disabled"`); `validate_output=False` on an enabled engine lets aux JSON pass in one call (`"not_run"`). |
+| 82 | `test_auto_heal_integration_heals_spacing_and_preserves_markers` | Candidate with spaced `{ 0 : N0 }` and `[ | | ]` heals to marker-space `[||]`, validates clean, and post-processes to real newlines in one call. |
+| 83 | `test_auto_heal_disabled_fails_spaced_marker_artifacts` | With `auto_heal=False`, the same spaced marker/token candidate hard-fails in one call (`num_retries=0`) and returns original text as `hard_failed`. |
 
 ### 2.9 `tests/test_unity_assets.py` (6 tests)
 
@@ -206,12 +212,12 @@ Validates Unity 2020.3.49f1 (SerializedFile v22) binary parsing, `LeanLanguageCS
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 78 | `test_parse_serialized_file_and_csv_roundtrip` | Parses synthetic Unity v22 `level0` headers, object table, and `ChineseSimplified` `LeanLanguageCSV` entries while returning `None` for non-CSV objects and preserving untouched binary neighbors. |
-| 79 | `test_parse_lean_language_csv_rejects_trailing_bytes` | Strictly rejects `LeanLanguageCSV` payloads with unconsumed trailing bytes (`ValueError: did not consume object`). |
-| 80 | `test_extract_build_install_and_restore_end_to_end` | Full roundtrip: extracts `ChineseSimplified` JSON (ignoring `.resS`/`.bak`), builds standalone patch + executable `.sh`/`.bat`/`README_PATCH.txt` + zip without modifying `Mortal_Data`, verifies repacked UTF-8 entries and untouched neighbor objects, installs with `.bak` creation (preserving `.bak` on re-install), and restores byte-identical originals. |
-| 81 | `test_build_patched_assets_matching_fallbacks_and_bak_source` | Prefers clean `<asset>.bak` over an already-patched asset when rebuilding, and resolves translated JSONs via both filename regex (`level0_00030_Story.json`) and fallback `(entry_count, first_entry_name)` matching. |
-| 82 | `test_patch_game_cli_build_install_restore` | Exercises `tool.patch_game.main` across `--mode build --zip`, `--mode install -pd`, and `--mode restore`, confirming patched binary contents and byte-identical restoration. |
-| 83 | `test_install_from_json_dir_and_invalid_serialized_file` | Exercises direct `--mode install -jd` (building into a temp directory before installing), restores backup, and verifies `parse_serialized_file` rejects truncated headers (`too small`) and non-v22 versions (`Unsupported SerializedFile version: 21`). |
+| 84 | `test_parse_serialized_file_and_csv_roundtrip` | Parses synthetic Unity v22 `level0` headers, object table, and `ChineseSimplified` `LeanLanguageCSV` entries while returning `None` for non-CSV objects and preserving untouched binary neighbors. |
+| 85 | `test_parse_lean_language_csv_rejects_trailing_bytes` | Strictly rejects `LeanLanguageCSV` payloads with unconsumed trailing bytes (`ValueError: did not consume object`). |
+| 86 | `test_extract_build_install_and_restore_end_to_end` | Full roundtrip: extracts `ChineseSimplified` JSON (ignoring `.resS`/`.bak`), builds standalone patch + executable `.sh`/`.bat`/`README_PATCH.txt` + zip without modifying `Mortal_Data`, verifies repacked UTF-8 entries and untouched neighbor objects, installs with `.bak` creation (preserving `.bak` on re-install), and restores byte-identical originals. |
+| 87 | `test_build_patched_assets_matching_fallbacks_and_bak_source` | Prefers clean `<asset>.bak` over an already-patched asset when rebuilding, and resolves translated JSONs via both filename regex (`level0_00030_Story.json`) and fallback `(entry_count, first_entry_name)` matching. |
+| 88 | `test_patch_game_cli_build_install_restore` | Exercises `tool.patch_game.main` across `--mode build --zip`, `--mode install -pd`, and `--mode restore`, confirming patched binary contents and byte-identical restoration. |
+| 89 | `test_install_from_json_dir_and_invalid_serialized_file` | Exercises direct `--mode install -jd` (building into a temp directory before installing), restores backup, and verifies `parse_serialized_file` rejects truncated headers (`too small`) and non-v22 versions (`Unsupported SerializedFile version: 21`). |
 
 ### 2.10 `tests/test_dev_checks.py` (6 functions / 14 collected tests)
 
@@ -219,12 +225,12 @@ Validates Conventional Commit message enforcement, staged-file secret/artifact h
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 84 | `test_validate_commit_message_accepts_conventional_commits` | Accepts all allowed Conventional Commit types with optional scopes, body/verification text, and Git-generated `Revert "..."` / `Merge ...` subjects. |
-| 85 | `test_validate_commit_message_rejects_invalid_subjects` | Rejects empty/comment-only messages, missing types/scopes, wrong case, trailing periods, over-72-character subjects, and invalid scope syntax across 9 parametrized cases. |
-| 86 | `test_check_staged_paths_blocks_secrets_and_artifacts` | Blocks staged `.env`, `config.toml`, virtualenv/cache directories, `logs/`, `Resource/`, `testcase/`, output directories, `old_code/`, and `.bak`/bytecode files while allowing templates, `src/`, `tool/`, `tests/`, `docs/`, `research/`, `.github/`, and `.pre-commit-config.yaml`. |
-| 87 | `test_check_doc_links_repo_is_clean` | Confirms all relative markdown links in `README.md`, `AGENTS.md`, `docs/*.md`, and `research/*.md` resolve to existing files. |
-| 88 | `test_check_doc_links_detects_broken_relative_link` | Verifies broken relative links are reported while external URLs, anchors, fenced code blocks, and inline code snippets are ignored. |
-| 89 | `test_dev_checks_cli_exit_codes` | Exercises `commit-msg`, `hygiene`, and `doc-links` CLI paths for both success and failure exit codes and error output. |
+| 90 | `test_validate_commit_message_accepts_conventional_commits` | Accepts all allowed Conventional Commit types with optional scopes, body/verification text, and Git-generated `Revert "..."` / `Merge ...` subjects. |
+| 91 | `test_validate_commit_message_rejects_invalid_subjects` | Rejects empty/comment-only messages, missing types/scopes, wrong case, trailing periods, over-72-character subjects, and invalid scope syntax across 9 parametrized cases. |
+| 92 | `test_check_staged_paths_blocks_secrets_and_artifacts` | Blocks staged `.env`, `config.toml`, virtualenv/cache directories, `logs/`, `Resource/`, `testcase/`, output directories, `old_code/`, and `.bak`/bytecode files while allowing templates, `src/`, `tool/`, `tests/`, `docs/`, `research/`, `.github/`, and `.pre-commit-config.yaml`. |
+| 93 | `test_check_doc_links_repo_is_clean` | Confirms all relative markdown links in `README.md`, `AGENTS.md`, `docs/*.md`, and `research/*.md` resolve to existing files. |
+| 94 | `test_check_doc_links_detects_broken_relative_link` | Verifies broken relative links are reported while external URLs, anchors, fenced code blocks, and inline code snippets are ignored. |
+| 95 | `test_dev_checks_cli_exit_codes` | Exercises `commit-msg`, `hygiene`, and `doc-links` CLI paths for both success and failure exit codes and error output. |
 
 ### 2.11 `tests/test_validation.py` (26 test functions / 34 collected tests)
 
@@ -232,32 +238,32 @@ Validates dual-tier validation, token auto-healing, marker-space preservation, h
 
 | # | Test Function | What It Verifies |
 | --- | --- | --- |
-| 90 | `test_auto_heal_spaced_injected_breaks` | Normalizes spaced injected breaks `[ || ]`, `[ | | ]`, and `[ | ]` into `[||]`/`[|]`. |
-| 91 | `test_auto_heal_single_and_double_brace_tokens` | Heals `{ 0 : N0 }`, `{ title }`, `{{ 0 : N0 }}`, and `{{ title }}` while preserving outer double braces. |
-| 92 | `test_auto_heal_bracketed_params_and_digits` | Heals `[ {{ 0 }} ]`, `[ { 0 } ]`, `[ { title } ]`, and `[ 0 ]` to compact bracketed tokens. |
-| 93 | `test_auto_heal_rich_text_tags` | Restores spaced closing/opening tags, attribute assignments, simple tags, and `<sprite name=gold>`. |
-| 94 | `test_auto_heal_combined_sentence_and_preserves_plain_vietnamese` | Handles a combined multi-artifact sentence, leaves plain Vietnamese prose byte-identical, and returns `""` for empty/`None`. |
-| 95 | `test_preprocess_marker_space_validation_and_missing_breaks` | Validates preprocessed `[|]`/`[||]` in marker space, heals spaced breaks, and reports dropped newline markers as missing tokens. |
-| 96 | `test_token_integrity_preserves_full_marker_inventory` | Extracts/preserves full-brace `{{0:N0}}`, bracketed `[{0}]`/`[{{0}}]`, single-brace tokens, and `[|]`/`[||]` without inner-token collisions. |
-| 97 | `test_token_integrity_reports_missing_and_extra_tokens` | Fails hard on missing and extra tokens, records each list, and emits both structured warning messages. |
-| 98 | `test_token_integrity_bracketed_placeholder_does_not_collide` | Distinguishes `[{0}]` from `{0}` in source/output, failing hard only when `[{0}]` is dropped. |
-| 99 | `test_auto_heal_prevents_false_hard_failure` | Spaced tags/tokens heal before validation so a valid candidate is clean and returns healed text. |
-| 100 | `test_output_existence_empty_none_and_whitespace` | Rejects `None`, empty strings, and whitespace-only outputs via `output_existence` hard issues. |
-| 101 | `test_output_existence_rejects_placeholders` | Parametrized over 9 placeholder values (`null`, `None`, `nil`, `undefined`, `(null)`, `[empty]`, `TODO`, `(trống)`, `N/A`) and rejects each. |
-| 102 | `test_rich_text_balanced_and_void_tags_valid` | Accepts nested balanced tags and self-contained `<sprite name=gold>` / `<quad material=mat>` void tags. |
-| 103 | `test_rich_text_unclosed_and_unmatched_closing_tags` | Reports unclosed opening tags and unmatched closing tags as hard rich-text corruption with Vietnamese details. |
-| 104 | `test_rich_text_mismatched_nesting` | Detects improperly nested closing tags (`<b><color=...>...</b></color>`) as hard failures. |
-| 105 | `test_rich_text_missing_and_extra_attribute_tags` | Fails when attributed tags lose/change attributes or add unexpected extra attribute tags. |
-| 106 | `test_lingering_cjk_detects_standard_extended_a_and_compatibility` | Soft-fails on CJK Unified Ideographs, Extension A (`\u3400`), and Compatibility (`\uf90e`), tracking `has_untranslated_cjk` and warnings. |
-| 107 | `test_verbatim_identity_and_numeric_ascii_exemption` | Soft-fails when a Chinese source is echoed verbatim, but exempts ASCII/numeric identities like `"100"`. |
-| 108 | `test_glossary_compliance_variants` | Passes exact, lowercase, NFD, and dict glossary pair variants; reports missing `orig=trans` terms on failure. |
-| 109 | `test_length_ratio_extremes_and_boundaries` | Verifies exact `0.3`/`6.0` ratio boundaries for normal-length text and 60/61-char boundary for short phrases. |
-| 110 | `test_diagnostic_feedback_formatting` | Assembles the Vietnamese corrective header, hard/soft issue diagnostics, tokens/terms, and closing re-prompt instruction. |
-| 111 | `test_validation_result_defaults_alias_and_feedback_empty` | Checks `ValidationResult` clean defaults, empty feedback, and equality between `validate_translation` and `soft_validate_translation`. |
-| 112 | `test_import_src_validation_has_zero_side_effects` | Imports `src.validation` in a clean subprocess inside an empty temp directory, exits 0, and creates no files/directories. |
-| 113 | `test_validate_translation_auto_heal_flag_and_config_toggle` | Default validation heals spaced `[ | | ]` to `[||]`; explicit `auto_heal=False` and `ValidationConfig(auto_heal=False)` leave the missing marker hard-invalid; explicit `auto_heal=True` overrides a config with healing off. |
-| 114 | `test_validation_config_validator_toggles_and_thresholds` | Disabling `token_integrity` skips missing-token hard failure and token lists; disabling `lingering_cjk` ignores CJK; custom length-ratio thresholds flag short/long 4-char sources while default `length_ratio_min_chars=6` ignores them. |
-| 115 | `test_diagnostic_feedback_and_corrective_prompt_helpers` | `format_diagnostic_feedback()` emits token/tag Vietnamese blocks and returns `""` for `None`/clean; `build_corrective_prompt()` preserves base prompt, candidate, diagnostics, glossary table, raw reference, and renders `(Không có phản hồi / nội dung rỗng)` for empty output. |
+| 96 | `test_auto_heal_spaced_injected_breaks` | Normalizes spaced injected breaks `[ || ]`, `[ | | ]`, and `[ | ]` into `[||]`/`[|]`. |
+| 97 | `test_auto_heal_single_and_double_brace_tokens` | Heals `{ 0 : N0 }`, `{ title }`, `{{ 0 : N0 }}`, and `{{ title }}` while preserving outer double braces. |
+| 98 | `test_auto_heal_bracketed_params_and_digits` | Heals `[ {{ 0 }} ]`, `[ { 0 } ]`, `[ { title } ]`, and `[ 0 ]` to compact bracketed tokens. |
+| 99 | `test_auto_heal_rich_text_tags` | Restores spaced closing/opening tags, attribute assignments, simple tags, and `<sprite name=gold>`. |
+| 100 | `test_auto_heal_combined_sentence_and_preserves_plain_vietnamese` | Handles a combined multi-artifact sentence, leaves plain Vietnamese prose byte-identical, and returns `""` for empty/`None`. |
+| 101 | `test_preprocess_marker_space_validation_and_missing_breaks` | Validates preprocessed `[|]`/`[||]` in marker space, heals spaced breaks, and reports dropped newline markers as missing tokens. |
+| 102 | `test_token_integrity_preserves_full_marker_inventory` | Extracts/preserves full-brace `{{0:N0}}`, bracketed `[{0}]`/`[{{0}}]`, single-brace tokens, and `[|]`/`[||]` without inner-token collisions. |
+| 103 | `test_token_integrity_reports_missing_and_extra_tokens` | Fails hard on missing and extra tokens, records each list, and emits both structured warning messages. |
+| 104 | `test_token_integrity_bracketed_placeholder_does_not_collide` | Distinguishes `[{0}]` from `{0}` in source/output, failing hard only when `[{0}]` is dropped. |
+| 105 | `test_auto_heal_prevents_false_hard_failure` | Spaced tags/tokens heal before validation so a valid candidate is clean and returns healed text. |
+| 106 | `test_output_existence_empty_none_and_whitespace` | Rejects `None`, empty strings, and whitespace-only outputs via `output_existence` hard issues. |
+| 107 | `test_output_existence_rejects_placeholders` | Parametrized over 9 placeholder values (`null`, `None`, `nil`, `undefined`, `(null)`, `[empty]`, `TODO`, `(trống)`, `N/A`) and rejects each. |
+| 108 | `test_rich_text_balanced_and_void_tags_valid` | Accepts nested balanced tags and self-contained `<sprite name=gold>` / `<quad material=mat>` void tags. |
+| 109 | `test_rich_text_unclosed_and_unmatched_closing_tags` | Reports unclosed opening tags and unmatched closing tags as hard rich-text corruption with Vietnamese details. |
+| 110 | `test_rich_text_mismatched_nesting` | Detects improperly nested closing tags (`<b><color=...>...</b></color>`) as hard failures. |
+| 111 | `test_rich_text_missing_and_extra_attribute_tags` | Fails when attributed tags lose/change attributes or add unexpected extra attribute tags. |
+| 112 | `test_lingering_cjk_detects_standard_extended_a_and_compatibility` | Soft-fails on CJK Unified Ideographs, Extension A (`\u3400`), and Compatibility (`\uf90e`), tracking `has_untranslated_cjk` and warnings. |
+| 113 | `test_verbatim_identity_and_numeric_ascii_exemption` | Soft-fails when a Chinese source is echoed verbatim, but exempts ASCII/numeric identities like `"100"`. |
+| 114 | `test_glossary_compliance_variants` | Passes exact, lowercase, NFD, and dict glossary pair variants; reports missing `orig=trans` terms on failure. |
+| 115 | `test_length_ratio_extremes_and_boundaries` | Verifies exact `0.3`/`6.0` ratio boundaries for normal-length text and 60/61-char boundary for short phrases. |
+| 116 | `test_diagnostic_feedback_formatting` | Assembles the Vietnamese corrective header, hard/soft issue diagnostics, tokens/terms, and closing re-prompt instruction. |
+| 117 | `test_validation_result_defaults_alias_and_feedback_empty` | Checks `ValidationResult` clean defaults, empty feedback, and equality between `validate_translation` and `soft_validate_translation`. |
+| 118 | `test_import_src_validation_has_zero_side_effects` | Imports `src.validation` in a clean subprocess inside an empty temp directory, exits 0, and creates no files/directories. |
+| 119 | `test_validate_translation_auto_heal_flag_and_config_toggle` | Default validation heals spaced `[ | | ]` to `[||]`; explicit `auto_heal=False` and `ValidationConfig(auto_heal=False)` leave the missing marker hard-invalid; explicit `auto_heal=True` overrides a config with healing off. |
+| 120 | `test_validation_config_validator_toggles_and_thresholds` | Disabling `token_integrity` skips missing-token hard failure and token lists; disabling `lingering_cjk` ignores CJK; custom length-ratio thresholds flag short/long 4-char sources while default `length_ratio_min_chars=6` ignores them. |
+| 121 | `test_diagnostic_feedback_and_corrective_prompt_helpers` | `format_diagnostic_feedback()` emits token/tag Vietnamese blocks and returns `""` for `None`/clean; `build_corrective_prompt()` preserves base prompt, candidate, diagnostics, glossary table, raw reference, and renders `(Không có phản hồi / nội dung rỗng)` for empty output. |
 
 ---
 
@@ -326,7 +332,7 @@ Before submitting a PR or ending an agent session (see [Agent Workflow](./agent-
 - [ ] Isolate `.env` and API key environment variables with `monkeypatch` (`delenv` / `setenv` / `load_dotenv`).
 - [ ] Reset `logger._file_handler` and use `monkeypatch.chdir(tmp_path)` whenever testing `main_async` or `enable_file_logging()`.
 - [ ] Cover both happy paths and failure/edge cases (e.g., `succeeded=False` cache non-pollution, anonymous character safeguards, invalid binary/config inputs, missing files).
-- [ ] Run `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` and confirm 0 errors, 100% passing tests (currently 131), and all pre-commit hooks pass.
+- [ ] Run `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v`, and `.venv/bin/pre-commit run --all-files` and confirm 0 errors, 100% passing tests (currently 137), and all pre-commit hooks pass.
 - [ ] Update the Testcase Catalog in this file (`docs/testing.md`) whenever tests are added, renamed, or removed.
 
 ---

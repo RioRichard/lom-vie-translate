@@ -86,6 +86,16 @@ Runtime defaults used by `lom-translate` (`src/main.py`) whenever the correspond
 | `relationship_file` | `str \| None` | `None` | — | Optional path to `relationship_matrix.json` for Vietnamese *xưng hô* rules. |
 | `dialogue_window` | `int` | `4` | `>= 0` | Number of preceding dialogue turns injected into the sliding context window. |
 | `max_concurrent_file_opens` | `int` | `100` | `>= 1` | Semaphore limit for concurrent file reads in `file_producer`. |
+| `checkpoint_file` | `str \| None` | `None` | — | Optional checkpoint state file path overrides `<output_dir>/state/checkpoint.json` for `translate`/`improve` runs (`--checkpoint-file` overrides this value). |
+| `checkpoint_interval` | `int` | `10` | `>= 1` | Flush the checkpoint atomically after this many completed entries (completed files always flush immediately). |
+| `resume` | `bool` | `false` | — | Enable checkpoint resume by default for `translate`/`improve` runs (equivalent to `--resume`). |
+
+**Checkpoint semantics (`translate`/`improve` only):**
+- State is stored atomically at `checkpoint_file` or, by default, `<output_dir>/state/checkpoint.json` with schema `{"Version": 1, "Mode": mode, "Files": {file: {"Completed": bool, "Entries": {index: {Name, Original, Translated, Contextual}}}}, "Cache": {"Shared": {orig: translated}, "Contextual": {file: {Name::Original: translated}}}}`.
+- Completed entries are keyed by entry index plus `Name` and stripped `Original`, so changed/reordered source entries are re-translated. Failed entries (`succeeded=False`) are never recorded as completed or cached; a file with any failure is marked `Completed=false`.
+- `--resume` (or `resume = true`) seeds safe shared/contextual caches, skips completed files (no prompt preparation or LLM calls) and completed entries within partial files, then retries failed/unprocessed entries. Contextual cache entries stay isolated under `{Name}::{Original}` and per-file scope.
+- Missing, corrupt, version-mismatched, or mode-mismatched checkpoints log a warning and start a fresh run. A fresh run without `--resume` ignores and overwrites any existing checkpoint. The checkpoint is removed atomically after a fully clean run; it is retained for recovery when any file fails or errors.
+- `--resume`/`--checkpoint-file` are rejected in `glossary` mode, and explicit `--resume` cannot be combined with `--retry-failed` (which uses `failed_entries.json` instead).
 
 ---
 

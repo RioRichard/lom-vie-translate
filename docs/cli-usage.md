@@ -203,6 +203,26 @@ Any `translate` or `improve` run that leaves failed entries atomically writes `<
     --retry-failed translated_output/failed_entries.json
 ```
 
+### Crash-Safe Checkpoint & `--resume`
+
+`translate`/`improve` runs persist incremental progress to `<output_dir>/state/checkpoint.json` (override with `[run].checkpoint_file` or `--checkpoint-file`) and flush atomically after every completed file or `checkpoint_interval` completed entries:
+
+- Completed entries store `Name`, stripped `Original`, `Translated`, and `Contextual` keyed by file and index; failed entries (`succeeded=False`) are never marked completed or cached.
+- Safe shared cache and per-file story-contextual cache (`{Name}::{Original}`) are checkpointed so resumed runs preserve cache behavior without cross-speaker collisions.
+- Pass `--resume` (or set `[run].resume = true`) to skip fully completed files without prompt preparation or LLM calls, reuse completed entries in partial files, reconstruct optional dialogue windows, and retry only remaining failed/unprocessed entries.
+- A clean run removes the checkpoint; interrupted or error runs retain it. Missing, corrupt, version-mismatched, or mode-mismatched checkpoints log a warning and start fresh. Running without `--resume` ignores any existing checkpoint and starts a fresh run.
+- `--resume`/`--checkpoint-file` are rejected in `glossary` mode, and explicit `--resume` cannot be combined with `--retry-failed`.
+
+```bash
+# Resume an interrupted multi-hour run without duplicate LLM calls
+.venv/bin/lom-translate \
+    -c config.toml \
+    -m translate \
+    -id Resource/LeanLocalJson \
+    -od translated_output \
+    --resume
+```
+
 ### Full Flag Table (`lom-translate` / `src.main`)
 
 Verified directly against `build_parser()` in `src/main.py`:
@@ -225,6 +245,8 @@ Verified directly against `build_parser()` in `src/main.py`:
 | `-rf` | `--relationship-file` | `str` | `[run].relationship_file` | Path to `relationship_matrix.json` (must exist if explicitly passed via CLI; warning-and-continue if configured in TOML and missing). |
 | `-dw` | `--dialogue-window` | `int` (`>= 0`) | `[run].dialogue_window` (`4`) | Number of preceding dialogue turns injected into the sliding context window. |
 | — | `--retry-failed` | `str` | `None` | Path to a `failed_entries.json` report; reprocess only failed entries atomically (`translate`/`improve` only; skips pre-flight glossary sync). |
+| — | `--resume` | flag (`store_true`) | `[run].resume` (`False`) | Resume from the checkpoint file, skipping completed entries/files without LLM calls (`translate`/`improve` only; cannot combine with `--retry-failed`). |
+| — | `--checkpoint-file` | `str` | `[run].checkpoint_file` or `<output_dir>/state/checkpoint.json` | Override checkpoint state path (`translate`/`improve` only). |
 | — | `--provider` | `str` | `task.primary.provider` | Override primary provider for the selected task. |
 | — | `--tier` | `str` | `task.primary.tier` | Override primary tier for the selected task. |
 | — | `--model` | `str` | `task.primary.model` | Override primary model alias for the selected task. |

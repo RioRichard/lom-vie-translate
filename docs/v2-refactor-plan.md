@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestone 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Stage 5 (`M3.1`) are complete; Stage 6 (`M3.2`) is next. Stages 6–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), Stage 5 (`M3.1`), and Stage 6 (`M3.2`) are complete; Stage 7 (`M3.3`) is next. Stages 7–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -34,9 +34,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 2** (`M1.2`) | M1 Validation | Validation config (`[validation]`) + bounded corrective re-prompt loop integration in engine/file processor | **Done** | `15244fa` | 115 collected (11 test modules) | Completed |
 | **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | **Done** | `32c945d` | 119 collected (11 test modules) | Completed |
 | **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | **Done** | `5db50c1` | 124 collected (11 test modules) | Completed |
-| **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | **Done** | `HEAD` | 131 collected (11 test modules) | Start **Stage 6 (`M3.2`)** |
-| **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | Planned | — | — | Ready (Depends on Stage 4) |
-| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Blocked on Stage 0b |
+| **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | **Done** | `1580c58` | 131 collected (11 test modules) | Completed |
+| **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | **Done** | `HEAD` | 137 collected (11 test modules) | Start **Stage 7 (`M3.3`)** |
+| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Ready (Depends on Stage 0b) |
 | **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Blocked on Stages 2 & 7 |
 | **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Blocked on Stages 3, 4 & 7 |
 
@@ -49,6 +49,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 4 handoff note:** `src/utils.py` adds synchronous and async atomic UTF-8 text/JSON helpers (`atomic_write_text`, `atomic_write_json`, `async_atomic_write_text`, `async_atomic_write_json`) using sibling temp files, `os.replace`, fsync, preserved target permissions, and cleanup on error. Adopted across per-file translated JSONs, `translation_details.json`, `translation_pairs.txt`, glossary JSON/TXT, flowchart/matrix JSON, Unity extraction JSON/patch scripts, and glossary CLI tools. Suite is 124 collected tests (108 test functions across 11 modules); Stage 5 (`M3.1`) starts from a clean tree.
 >
 > **Stage 5 handoff note:** Failed entries are collected in `process_entry()` with `File`, optional `Index`, `Name`, `Original`, `Mode`, `Task`, `Route` (`route_used` then `last_route` fallback), `Error`, `ValidationOutcome`, `ValidationRetries`, and `ValidationWarnings`. Normal runs atomically write `<output_dir>/failed_entries.json` (`Mode`/`FailedCount`/`Entries`) only when failures exist and unlink stale reports on clean completion. `--retry-failed <path>` validates reports before creating `logs/` (object with `Entries`/`entries`/`FailedEntries` or top-level list; requires `File`/`Name`/`Original`; rejected in `glossary` mode), skips pre-flight glossary sync, and reprocesses only matched records grouped by source file with `Index` + `Name` + stripped `Original` matching (scan fallback), preserving flowchart order and dialogue windows. Recovered entries atomically update only touched per-file JSONs (successful entries/order preserved), matching `translation_details.json` records, and `translation_pairs.txt` lines (replace/append escaped non-contextual pairs, preserve successful lines); the report is rewritten in place or removed when empty. Exhausted/missing/unmatched retries stay uncached and recorded with refreshed errors. Suite is 131 collected tests (115 test functions across 11 modules); Stage 6 (`M3.2`) starts from a clean tree.
+>
+> **Stage 6 handoff note:** `RunConfig` adds `checkpoint_file` (`None` -> `<output_dir>/state/checkpoint.json`), `checkpoint_interval >= 1` (`10`), and `resume` (`False`); CLI adds `--resume` and `--checkpoint-file` (rejected in `glossary` mode; explicit `--resume` cannot combine with `--retry-failed`). `src/file_processor.py` adds `CHECKPOINT_FILENAME`, `CHECKPOINT_VERSION = 1`, `load_checkpoint_state()`, and `CheckpointManager`, persisting atomic JSON with `Files.<file>.Completed`, `Entries.<index>.{Name, Original, Translated, Contextual}`, `Cache.Shared`, and per-file `Cache.Contextual` (`{Name}::{Original}`). Completed files/entries are skipped on resume without prompt prep or LLM calls; completed entries in partial files repopulate `translated_by_key` so later story lines keep live dialogue windows. Failed entries are never recorded/cached, failed files remain `Completed=false` and set `has_errors`, and checkpoints flush per file and per `checkpoint_interval` entries; `main_async` clears only on clean completion and retains on errors/failures. Missing/corrupt/version/mode-mismatched checkpoints warn and start fresh; existing checkpoints are ignored/overwritten without `--resume`. Suite is 137 collected tests (121 test functions across 11 modules); Stage 7 (`M3.3`) starts from a clean tree.
 
 ---
 
@@ -216,9 +218,9 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 5 Complete; Stages 6–9 Planned)*
+### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 6 Complete; Stages 7–9 Planned)*
 
-#### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Done — `HEAD`)*
+#### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Done — `1580c58`)*
 
 **Goal:** Make failed translations inspectable and recoverable without re-running an entire job.
 
@@ -239,7 +241,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 6 (`M3.2`) — Crash-Safe Incremental Checkpoint & Resume *(Planned)*
+#### Stage 6 (`M3.2`) — Crash-Safe Incremental Checkpoint & Resume *(Done — `HEAD`)*
 
 **Goal:** Let interrupted multi-hour runs resume without duplicate LLM calls.
 
@@ -247,17 +249,17 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 **Target files:** `src/file_processor.py`, `src/main.py`, `src/config.py`, `tests/`; docs (`docs/configuration.md`, `docs/cli-usage.md`, `docs/architecture.md`, `docs/features.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
 
 **Implementation checklist:**
-- [ ] Add an atomic checkpoint state file (path/configurable under output/state dir) recording completed entries/files and safe cache entries with file/entry keys that preserve `{Name}::{Original}` story isolation.
-- [ ] Flush checkpoints periodically and/or per completed file; resume via `--resume` (and config/documentation) skips already-completed entries/files without LLM calls.
-- [ ] Handle missing/corrupt checkpoint gracefully with warning; remove/archive checkpoint on clean completion.
+- [x] Add an atomic checkpoint state file (path/configurable under output/state dir) recording completed entries/files and safe cache entries with file/entry keys that preserve `{Name}::{Original}` story isolation.
+- [x] Flush checkpoints periodically and/or per completed file; resume via `--resume` (and config/documentation) skips already-completed entries/files without LLM calls.
+- [x] Handle missing/corrupt checkpoint gracefully with warning; remove/archive checkpoint on clean completion.
 
 **Acceptance tests & checks:**
-- [ ] Simulated interruption mid-run + resume test proves completed entries make no duplicate LLM calls and final outputs match an uninterrupted run.
-- [ ] Failed entries are never marked completed in checkpoint state.
-- [ ] Corrupt/missing checkpoint recovery test passes.
-- [ ] Docs updated.
+- [x] Simulated interruption mid-run + resume test proves completed entries make no duplicate LLM calls and final outputs match an uninterrupted run.
+- [x] Failed entries are never marked completed in checkpoint state.
+- [x] Corrupt/missing checkpoint recovery test passes.
+- [x] Docs updated.
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** `CheckpointManager`/`load_checkpoint_state()` live in `src/file_processor.py`; default checkpoint path is `<output_dir>/state/checkpoint.json`, overridden by `[run].checkpoint_file` or `--checkpoint-file`. State schema V1 stores `Files.<file>.{Completed, Entries}` plus `Cache.Shared` and per-file `Cache.Contextual` (`{Name}::{Original}`); entry identity is index + `Name` + stripped `Original`. Flushes are atomic after every completed file and every `checkpoint_interval` completed entries (`10` default); failed entries are never recorded/cached, failed files stay `Completed=false`, and `has_errors` retains the checkpoint on file errors or failures. `--resume` (or `[run].resume=true`) skips fully completed files without prompt prep/LLM calls and reuses/records completed entries in partial files while rebuilding live story dialogue windows; clean runs clear the checkpoint, missing/corrupt/version/mode-mismatched checkpoints warn and start fresh, and fresh runs overwrite ignored checkpoints. CLI `--resume`/`--checkpoint-file` are rejected in `glossary` mode and explicit `--resume` conflicts with `--retry-failed`. Suite is 137 collected tests (121 test functions across 11 modules); Stage 7 (`M3.3`) starts from a clean tree.
 
 ---
 

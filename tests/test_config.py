@@ -11,6 +11,7 @@ from src.config import (
     ModelConfig,
     ProviderConfig,
     RouteRef,
+    RunConfig,
     TaskConfig,
     TierConfig,
     ValidationConfig,
@@ -344,3 +345,18 @@ def test_validation_config_defaults_template_and_constraints() -> None:
     for kwargs in invalid_cases:
         with pytest.raises(ValidationError):
             ValidationConfig(**kwargs)
+
+
+def test_checkpoint_config_defaults_template_and_constraints() -> None:
+    cfg = load_config(TEMPLATE_CONFIG, load_env=False)
+    assert cfg.run.checkpoint_file is None
+    assert cfg.run.checkpoint_interval == 10
+    assert cfg.run.resume is False
+
+    defaults = RunConfig()
+    assert defaults.checkpoint_file is None
+    assert defaults.checkpoint_interval == 10
+    assert defaults.resume is False
+
+    with pytest.raises(ValidationError):
+        RunConfig(checkpoint_interval=0)

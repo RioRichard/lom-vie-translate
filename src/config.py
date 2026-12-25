@@ -69,6 +69,9 @@ class RunConfig(BaseModel):
     relationship_file: str | None = None
     dialogue_window: int = Field(4, ge=0)
     max_concurrent_file_opens: int = Field(100, ge=1)
+    checkpoint_file: str | None = None
+    checkpoint_interval: int = Field(10, ge=1)
+    resume: bool = False
 
 
 class ValidationConfig(BaseModel):
