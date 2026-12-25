@@ -1,6 +1,6 @@
 # Function Reference
 
-This document provides a technical walkthrough of every module, key class, and function across `src/` (12 modules) and `tool/` (11 scripts: 10 user CLI utilities + 1 developer guardrail script) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
+This document provides a technical walkthrough of every module, key class, and function across `src/` (12 modules) and `tool/` (12 scripts: 11 user CLI utilities + 1 developer guardrail script) in **`lom-vie-translate`** (`v0.2.0`), documenting signatures, inputs/outputs, internal algorithms, and critical invariants verified directly against the source code.
 
 For architectural diagrams and on-disk schemas, see [System Architecture](./architecture.md). For the repository layout and dependency graph, see [Modules & Repository Map](./modules.md).
 
@@ -32,7 +32,8 @@ For architectural diagrams and on-disk schemas, see [System Architecture](./arch
   20. [`tool/filter_languages.py`](#20-toolfilter_languagespy)
   21. [`tool/convert_translation_details.py`](#21-toolconvert_translation_detailspy)
   22. [`tool/translation_mapper.py`](#22-tooltranslation_mapperpy)
-  23. [`tool/dev_checks.py`](#23-tooldev_checkspy)
+  23. [`tool/export_diff.py`](#23-toolexport_diffpy-lom-export-diff)
+  24. [`tool/dev_checks.py`](#24-tooldev_checkspy)
 
 ---
 
@@ -502,14 +503,17 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 #### `async main_async(argv=None)` & `main(argv=None)`
 - **Precedence & Validation**:
   1. Loads `config = load_config(args.config_file)` and merges CLI flags over `[run]` defaults (`resume = args.resume if provided else run_cfg.resume`; `checkpoint_file = args.checkpoint_file if provided else run_cfg.checkpoint_file`).
-  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode). In `translate`/`improve` modes, resolves `translate`/`improve` plus optional configured category tasks (`<mode>_story`, `<mode>_ui`) for every `ROUTING_CATEGORIES` key, validating CLI route overrides against each active task before logging. When `--retry-failed` is provided, rejects `glossary` mode (`parser.error`), verifies the report file exists, and validates it with `load_failed_entries_report()` before any logging setup. Explicit `--resume`/`--checkpoint-file` are rejected in `glossary` mode, and explicit `--resume` cannot combine with `--retry-failed`.
-  3. Calls `logger.enable_file_logging()` **only after all validation succeeds** (so `--help`, bad CLI flags, and missing/malformed failed reports never create `logs/`).
+  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode). In `translate`/`improve` modes, resolves `translate`/`improve` plus optional configured category tasks (`<mode>_story`, `<mode>_ui`) for every `ROUTING_CATEGORIES` key, validating CLI route overrides against each active task before logging. When `--retry-failed` is provided, rejects `glossary` mode (`parser.error`), verifies the report file exists, and validates it with `load_failed_entries_report()` before any logging setup. Explicit `--resume`/`--checkpoint-file` are rejected in `glossary` mode, and explicit `--resume` cannot combine with `--retry-failed`. `--dry-run` is rejected in `glossary` mode and when combined with `--retry-failed`.
+  3. Calls `logger.enable_file_logging()` **only after all validation succeeds** and **only when not `--dry-run`** (so `--help`, bad CLI flags, missing/malformed failed reports, and dry-run previews never create `logs/`).
 - **Output setup & context loading**:
   - Logs the resolved default mode task routes and, in `translate`/`improve` mode, the selected category task mapping (for example `story -> 'translate_story', ui -> 'translate_ui'`).
-  - Skips creating `output_dir/(json, details, pairs)` in `glossary` mode.
+  - Skips creating `output_dir/(json, details, pairs)` in `glossary` mode and in `--dry-run` mode.
   - Lazily imports and loads `StoryFlowchart` and `RelationshipMatrix` (explicit CLI flags fail fast via `parser.error`; config paths warn and continue on missing/corrupt files).
+- **Dry-run preview branch (`--dry-run`)**:
+  - Pre-flight glossary auto-sync is always disabled (`auto_sync_active=False`), so no LLM calls can occur; existing glossary and old-translation caches are loaded read-only via `asyncio.gather()`.
+  - Calls `build_dry_run_report()` to scan `ChineseSimplified` input JSONs, prepare prompt data for category/story-context classification, simulate the `process_entry()` cache order, and aggregate cache hits (`glossary`, `pairs`, `old_cache`), skips (`empty`, `special_chars`), entries needing translation by `story`/`ui`, estimated characters/`ceil(chars/4)` tokens, category task mapping, and active route chains per task; `log_dry_run_report()` logs the console-only preview and `main_async` returns before any output/state/report writes.
 - **Pre-flight glossary sync**:
-  - Active when `mode == "glossary"` or `(run_cfg.auto_sync_glossary and not args.no_auto_glossary)`; skipped entirely when `--retry-failed` is active.
+  - Active when `mode == "glossary"` or `(not dry_run and not retry_failed_active and run_cfg.auto_sync_glossary and not args.no_auto_glossary)`; skipped entirely when `--retry-failed` or `--dry-run` is active.
   - Runs `autocheck_and_sync_glossary()`, logs sync stats, and returns immediately when `mode == "glossary"`.
 - **Targeted retry branch (`--retry-failed`)**:
   - Loads existing `translation_details.json` (`_load_existing_details()`) and `translation_pairs.txt` lines safely, aborting with an error log if either is unreadable/malformed.
@@ -523,6 +527,9 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
   - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), then calls `write_failed_entries_report(base_output_dir / "failed_entries.json", failed_entries, mode)` (writing only when failures exist, otherwise removing stale reports; write errors log and continue).
   - Logs a warning and retains the checkpoint when `checkpoint.has_errors` is true (file exception or any failed entry); otherwise clears it atomically after clean completion.
   - Logs `logger.run_summary(...)`, written artifact paths, and resumed-entry count when nonzero.
+- **Dry-run helpers (`build_dry_run_report()`, `log_dry_run_report()`)**:
+  - `build_dry_run_report(input_dir=..., mode=..., glossary_text=..., translation_cache=..., category_tasks=..., routes_by_task=..., flowchart=..., relationship_matrix=..., dialogue_window=...) -> dict[str, Any]`: Reads each sorted `*.json` file (UTF-8), skips non-`ChineseSimplified`/unreadable files, calls `prepare_prompt_data()` per file, and simulates `process_entry()`'s exact cache order (`empty` -> `SPECIAL_CHARS` -> glossary exact match -> `{Name}::{Original}` contextual cache or bare shared pair dedup -> old cache -> LLM needed) to report `files_total`, `files_scanned`, `total_entries`, `entries_by_category`, `to_translate`, `to_translate_by_category`, `estimated_characters`, `estimated_tokens`, `cache_hits` (`glossary`, `pairs`, `old_cache`, `total`), `skipped`, `category_tasks`, and `routes_by_task` route labels. Never calls an LLM or writes files.
+  - `log_dry_run_report(report)`: Logs the human-readable dry-run summary lines to the console logger.
 
 ---
 
@@ -643,7 +650,16 @@ Builds the enabled hard and soft validator sequences from a `ValidationConfig`-l
 - **`map_all_files(input_dir, glossary_file_path=None, glossary_dir="Resource/glossary")`**: Runs `map_translation_context()` across sorted `input_dir/*.json`.
 - **`main(argv=None)`**: CLI (`-c/--config-file`, `--input-dir`, `--glossary-file`). When `--input-dir` is provided without `-c`, skips `load_config()` completely so the tool can run without a `config.toml`; otherwise loads `config.toml` for default `input_dir`, `glossary_dir`, and `glossary_file`. Prints mapped results per file to stdout.
 
-### 23. `tool/dev_checks.py`
+### 23. `tool/export_diff.py` (`lom-export-diff`)
+
+- **`_normalize_details(details) -> list[dict[str, str]]`**: Accepts a detail list or object with `Entries`/`entries`/`Details`; validates every item is a dict and normalizes `Name`, `Original`, `Raw` (empty string for `None`), and `Translated`.
+- **`_warning_lookup(warnings) -> dict[tuple[str, str], list[str]]`**: Normalizes either a `{(Name, stripped Original): [warnings]}` mapping or `failed_entries.json` records into deduplicated warning lists keyed by `Name` + stripped `Original`.
+- **`render_diff_html(details, *, glossary=None, warnings=None, title="Translation Proofreading Diff") -> str`**: Renders a UTF-8 HTML document (`<meta charset="utf-8">`) with a fixed side-by-side table (`Name`, `Original`, `Raw`, `Translated`, `Glossary`, `Validation Warnings`). HTML-escapes all values, preserves newlines as `<br>`, wraps matched glossary source terms and translations in `<mark class="glossary">` using `find_original_matches()`, and renders warnings as `<span class="warning">`.
+- **`render_diff_csv(details, *, glossary=None, warnings=None) -> str`**: Renders CSV via `csv.writer` with header `Name,Original,Raw,Translated,Glossary,ValidationWarnings`; glossary matches are `orig => trans` joined with `; ` and warnings joined with ` | `.
+- **`export_diff(details, output_path, *, fmt=None, glossary=None, warnings=None, title=...) -> Path`**: Chooses HTML or CSV (`fmt` overrides; otherwise `.csv` suffix selects CSV, else HTML), validates format/details, and writes atomically through `atomic_write_text()`.
+- **`build_parser()`, `main(argv=None) -> int`, `main_cli(argv=None)`**: CLI flags `-d/--details`, `-o/--output`, `--format html|csv`, `-gf/--glossary-file`, `-fe/--failed-entries`, `--title`; validates details/glossary/report existence, loads glossary via `load_glossary()` and failed reports via `load_failed_entries_report()`, prints the written output path, and exits via `parser.error()` on invalid inputs.
+
+### 24. `tool/dev_checks.py`
 
 - **`validate_commit_message(message: str) -> list[str]`**: Extracts the first non-empty, non-comment line as the subject; accepts Git-generated `Merge ...` / `Revert "..."` subjects; otherwise enforces Conventional Commit format (`feat|fix|docs|refactor|test|chore|perf|style|build` with optional lowercase scope), subject `<= 72` characters, no trailing period, and a lowercase summary after `: `.
 - **`check_staged_paths(paths: list[str]) -> list[str]`**: Rejects staged `.env`, `config.toml`, virtualenv/cache paths (`.venv`, `__pycache__`, `.pytest_cache`, `.ruff_cache`), local/generated artifact prefixes (`logs/`, `Resource/`, `testcase/`, `translated_output/`, `improved_output/`, `translated_output_json/`, `patch_output/`, `old_code/`), and `.bak`/`.pyc`/`.pyo` files while allowing templates, source, tests, docs, research, `.github/`, and `.pre-commit-config.yaml`.

@@ -24,6 +24,7 @@ lom-unpack-game = "tool.unpack_game:main_cli"
 lom-patch-game = "tool.patch_game:main_cli"
 lom-build-flowchart = "tool.build_story_flowchart:main_cli"
 lom-build-matrix = "tool.build_relationship_matrix:main_cli"
+lom-export-diff = "tool.export_diff:main_cli"
 
 [dependency-groups]
 dev = [

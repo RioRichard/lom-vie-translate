@@ -16,7 +16,7 @@ cp config.toml.template config.toml
 
 ## Installed Console Scripts (`pyproject.toml`)
 
-Six console scripts are installed into `.venv/bin/` via `uv sync`:
+Seven console scripts are installed into `.venv/bin/` via `uv sync`:
 
 | Console Script | Module Entry Point | Purpose |
 | --- | --- | --- |
@@ -26,6 +26,7 @@ Six console scripts are installed into `.venv/bin/` via `uv sync`:
 | `.venv/bin/lom-patch-game` | `tool.patch_game:main_cli` | Zero-UABEA Unity patch builder, installer (`.bak` backup), and restorer |
 | `.venv/bin/lom-build-flowchart` | `tool.build_story_flowchart:main_cli` | Standalone `story_flowchart.json` builder from `Mortal_Data/` |
 | `.venv/bin/lom-build-matrix` | `tool.build_relationship_matrix:main_cli` | Standalone `relationship_matrix.json` builder (with optional LLM enrichment) |
+| `.venv/bin/lom-export-diff` | `tool.export_diff:main_cli` | Export side-by-side HTML/CSV proofreading diffs from `translation_details.json` |
 
 Every console script can also be executed as `.venv/bin/python -m <module>` or `uv run <script>`.
 
@@ -236,6 +237,25 @@ Any `translate` or `improve` run that leaves failed entries atomically writes `<
     --resume
 ```
 
+### Dry-Run Preview (`--dry-run`)
+
+`--dry-run` previews a `translate`/`improve` run with **zero LLM calls** and without writing translation outputs, checkpoints, reports, or log files:
+
+- Skips pre-flight glossary LLM sync (loads existing glossary/cache files read-only) and keeps logging console-only.
+- Reports files/entries scanned, estimated cache hits (`glossary`, in-run `pairs`, `old_cache`), empty/`SPECIAL_CHARS` skips, entries needing translation by category (`story`/`ui`), estimated source character and token volume (`ceil(chars / 4)` heuristic), category-to-task mapping, and the active route chain for each active task.
+- Output directories are not created and per-file JSONs, `translation_details.json`, `translation_pairs.txt`, `failed_entries.json`, and checkpoint state are never written.
+- Rejected in `glossary` mode and when combined with `--retry-failed`.
+
+```bash
+.venv/bin/lom-translate \
+    -c config.toml \
+    -m translate \
+    -id Resource/LeanLocalJson \
+    -od translated_output \
+    -ff Resource/story_flowchart.json \
+    --dry-run
+```
+
 ### Full Flag Table (`lom-translate` / `src.main`)
 
 Verified directly against `build_parser()` in `src/main.py`:
@@ -260,6 +280,7 @@ Verified directly against `build_parser()` in `src/main.py`:
 | — | `--retry-failed` | `str` | `None` | Path to a `failed_entries.json` report; reprocess only failed entries atomically (`translate`/`improve` only; skips pre-flight glossary sync). |
 | — | `--resume` | flag (`store_true`) | `[run].resume` (`False`) | Resume from the checkpoint file, skipping completed entries/files without LLM calls (`translate`/`improve` only; cannot combine with `--retry-failed`). |
 | — | `--checkpoint-file` | `str` | `[run].checkpoint_file` or `<output_dir>/state/checkpoint.json` | Override checkpoint state path (`translate`/`improve` only). |
+| — | `--dry-run` | flag (`store_true`) | `False` | Preview cache hits, category counts, estimated volume, and active routes with zero LLM calls and no output/state/log artifacts (`translate`/`improve` only; rejected with `--retry-failed`). |
 | — | `--provider` | `str` | `task.primary.provider` | Override primary provider for the selected task (category task if configured, otherwise the mode task). |
 | — | `--tier` | `str` | `task.primary.tier` | Override primary tier for the selected task (category task if configured, otherwise the mode task). |
 | — | `--model` | `str` | `task.primary.model` | Override primary model alias for the selected task (category task if configured, otherwise the mode task). |
@@ -268,9 +289,9 @@ Verified directly against `build_parser()` in `src/main.py`:
 
 ## User Utility Scripts Reference (`tool/`)
 
-`tool/` contains 10 user/CLI utilities plus a developer guardrail script (`tool/dev_checks.py`, documented separately below).
+`tool/` contains 11 user/CLI utilities plus a developer guardrail script (`tool/dev_checks.py`, documented separately below).
 
-> **Important Flag-Style Note**: The 6 modern tools (`unpack_game`, `patch_game`, `build_story_flowchart`, `build_relationship_matrix`, `improve_glossary`, `translation_mapper`) plus `convert_translation_details.py` use **hyphenated** flags (`--input-file`, `--mortal-data-dir`). The 3 legacy folder scripts (`create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`) use **underscored** flags (`--src_folder`, `--dst_base_folder`). Exact flag names are verified below.
+> **Important Flag-Style Note**: The 7 modern tools (`unpack_game`, `patch_game`, `build_story_flowchart`, `build_relationship_matrix`, `improve_glossary`, `translation_mapper`, `export_diff`) plus `convert_translation_details.py` use **hyphenated** flags (`--input-file`, `--mortal-data-dir`). The 3 legacy folder scripts (`create_glossary.py`, `filter_entries_by_category.py`, `filter_languages.py`) use **underscored** flags (`--src_folder`, `--dst_base_folder`). Exact flag names are verified below.
 
 ### 1. `tool/unpack_game.py` (`lom-unpack-game`)
 
@@ -475,6 +496,38 @@ Inspects input JSON entries (`entries.Array` or direct `entries` list) alongside
 ```bash
 .venv/bin/python -m tool.translation_mapper \
     --input-dir Resource/LeanLocalJson \
+    --glossary-file Resource/glossary/glossary.json
+```
+
+---
+
+### 11. `tool/export_diff.py` (`lom-export-diff`)
+
+Exports a UTF-8 side-by-side proofreading diff (HTML or CSV) from `translation_details.json` with optional glossary highlights and validation warnings joined from `failed_entries.json`. Can also be used programmatically via `render_diff_html()`, `render_diff_csv()`, and `export_diff()` after importing `tool.export_diff` (no import-time side effects).
+
+| Short | Long | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `-d` | `--details` | No | `translated_output/details/translation_details.json` | Path to `translation_details.json` (list schema, or object with `Entries`/`entries`/`Details`). |
+| `-o` | `--output` | No | `translated_output/proofreading_diff.html` | Output path; `.csv` suffix selects CSV when `--format` is omitted, otherwise HTML. |
+| — | `--format` | No | `None` | Explicit output format: `html` or `csv`. |
+| `-gf` | `--glossary-file` | No | `None` | Optional glossary JSON or TXT file used to highlight matched source and target terms. |
+| `-fe` | `--failed-entries` | No | `None` | Optional `failed_entries.json` report used to attach `ValidationWarnings` per `Name` + stripped `Original`. |
+| — | `--title` | No | `Translation Proofreading Diff` | HTML document title/heading. |
+
+- **HTML**: UTF-8 document with `Name`, `Original`, `Raw`, `Translated`, `Glossary`, and `Validation Warnings` columns; matched glossary source/target terms are wrapped in `<mark class="glossary">`, warnings render as warning spans, and values are HTML-escaped with newlines preserved.
+- **CSV**: Header `Name,Original,Raw,Translated,Glossary,ValidationWarnings`; glossary pairs are joined as `orig => trans; ...` and warnings as `warning1 | warning2`.
+- Writes atomically via `atomic_write_text()` (UTF-8, no `.tmp` leftovers); missing inputs or invalid formats exit non-zero via `parser.error()`.
+
+```bash
+.venv/bin/lom-export-diff \
+    --details translated_output/details/translation_details.json \
+    --output translated_output/proofreading_diff.html \
+    --glossary-file Resource/glossary/glossary.json \
+    --failed-entries translated_output/failed_entries.json
+
+.venv/bin/lom-export-diff \
+    --details translated_output/details/translation_details.json \
+    --output translated_output/proofreading_diff.csv \
     --glossary-file Resource/glossary/glossary.json
 ```
 

@@ -36,7 +36,7 @@ lom-vie-translate/
 │   ├── validation.py            # Dual-tier validators, token auto-heal, Vietnamese diagnostics (wired into translator/file processor)
 │   ├── logger.py                # TranslationLogger singleton, lazy UTF-8 file logging, key masking
 │   └── main.py                  # lom-translate CLI entry point, category-route startup validation, pre-flight sync, producer-consumer runner
-├── tool/                        # CLI utilities & developer guardrails (11 scripts + __init__.py)
+├── tool/                        # CLI utilities & developer guardrails (12 scripts + __init__.py)
 │   ├── __init__.py
 │   ├── unpack_game.py           # Zero-UABEA unpacker: LeanLocalJson + story_flowchart + relationship_matrix
 │   ├── patch_game.py            # Zero-UABEA patcher: build bundle/zip, install with .bak, restore backups
@@ -48,10 +48,12 @@ lom-vie-translate/
 │   ├── filter_languages.py      # Split JSON files into per-Language subdirectories
 │   ├── convert_translation_details.py # Migrate legacy dict translation_details.json to list schema
 │   ├── translation_mapper.py    # Diagnostic CLI mapping input entries to raw text & glossary matches
+│   ├── export_diff.py           # Side-by-side HTML/CSV proofreading diff exporter (glossary highlights + validation warnings)
 │   └── dev_checks.py            # Pre-commit/CI guardrails: commit-msg, hygiene, markdown doc-links
-└── tests/                       # Automated pytest + pytest-asyncio test suite (11 test modules)
+└── tests/                       # Automated pytest + pytest-asyncio test suite (12 test modules)
     ├── test_config.py
     ├── test_dev_checks.py
+    ├── test_export_diff.py
     ├── test_file_processor.py
     ├── test_glossary_and_utils.py
     ├── test_glossary_autocheck.py
@@ -69,7 +71,7 @@ lom-vie-translate/
 
 ## 2. Core Package (`src/`)
 
-`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **10,052 lines**:
+`src/__init__.py` is an empty package marker (0 lines). The 12 implementation modules total **10,262 lines**:
 
 | Module | Lines | Role | Key Exported Classes / Functions / Constants | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- |
@@ -84,13 +86,13 @@ lom-vie-translate/
 | `src/utils.py` | ~464 | Atomic UTF-8 text/JSON write helpers (sync + async), markup-preserving text pre/post-processing, dual-schema JSON entry extraction, `SPECIAL_CHARS` list, Vietnamese prompt builders, diagnostic feedback formatter, and Anchor-and-Patch corrective prompt builder. | `atomic_write_text()`, `atomic_write_json()`, `async_atomic_write_text()`, `async_atomic_write_json()`, `preprocess_text()`, `postprocess_text()`, `parse_json_entries()`, `SPECIAL_CHARS`, `START_PROMPT`, `RULES_PROMPT`, `IMPROVE_RULE_PROMPT`, `CONTEXT_AWARE_IMPROVE_RULE_PROMPT`, `STORY_CONTEXT_PROMPT`, `build_translation_prompt()`, `format_diagnostic_feedback()`, `build_corrective_prompt()` | Raw/translated strings, validation results, JSON dicts & output paths -> atomically persisted UTF-8 files, normalized strings, `(entries, is_array_format)`, complete LLM prompts, or corrective re-prompts |
 | `src/validation.py` | ~915 | Dual-tier game-text validation engine (Stages 1–2 / M1.1–M1.2) with stacking token/tag validators, benign spacing auto-heal, configurable validator construction, and Vietnamese corrective diagnostics. | `ValidationSeverity`, `ValidationIssue`, `ValidationContext`, `ValidationResult` (`diagnostic_feedback`), `BaseValidator`, `TOKEN_PATTERN`, `RICH_TEXT_SCANNER`, `CJK_EXTENDED_PATTERN`, `REJECTED_PLACEHOLDERS`, `DEFAULT_HARD_VALIDATORS`, `DEFAULT_SOFT_VALIDATORS`, `auto_heal_tokens()`, `extract_all_tokens()`, `OutputExistenceValidator`, `TokenIntegrityValidator`, `RichTextTagIntegrityValidator`, `LingeringCJKValidator`, `VerbatimIdentityValidator`, `GlossaryComplianceValidator`, `LengthRatioValidator`, `build_validators_from_config()`, `validate_translation()`, `soft_validate_translation()` | Marker-space `original_text` + raw candidate + optional glossary pairs / `ValidationConfig` -> healed candidate text, hard/soft validity flags, token/tag/CJK/glossary issue lists, and Vietnamese corrective feedback |
 | `src/logger.py` | ~187 | Global `TranslationLogger` singleton with custom `TRANSLATION` (25) level, lazy UTF-8 file logging, noisy third-party logger clamping, `tqdm.write` console output, API key masking, and validation summary counters. | `TRANSLATION`, `TranslationLogger`, `logger` (`enable_file_logging()`, `mask_api_key()`, `translation_detail()`, `run_summary()`, `api_call()`, `translation_start()`, `translation_output()`, `concurrent_info()`) | Log events -> console (`tqdm.write`) + lazy `logs/translation_<timestamp>.log` |
-| `src/main.py` | ~858 | Primary `lom-translate` CLI (`translate`, `improve`, `glossary`), argument/report/checkpoint/category-route validation, pre-flight glossary sync, async file producer-consumer runner, atomic consolidated artifact writers, `--retry-failed` workflow, crash-safe checkpoint/resume lifecycle, failed-report export/clear, and validation run stats. | `file_producer()`, `file_consumer()`, `_load_existing_details()`, `_apply_recovered_pairs()`, `build_parser()`, `main_async()`, `main()` | CLI args + `config.toml` + `input_dir/*.json` -> `json/`, `details/translation_details.json`, `pairs/translation_pairs.txt`, `failed_entries.json` (only on failures), optional retained `state/checkpoint.json`, `logs/`; `--retry-failed` -> atomically updated outputs/pairs/details and updated/cleared report; `--resume` -> checkpoint-seeded continuation |
+| `src/main.py` | ~1,068 | Primary `lom-translate` CLI (`translate`, `improve`, `glossary`), argument/report/checkpoint/category-route validation, pre-flight glossary sync, async file producer-consumer runner, atomic consolidated artifact writers, `--retry-failed` workflow, crash-safe checkpoint/resume lifecycle, failed-report export/clear, validation run stats, and zero-LLM `--dry-run` preview/reporting. | `file_producer()`, `file_consumer()`, `_load_existing_details()`, `_apply_recovered_pairs()`, `build_dry_run_report()`, `log_dry_run_report()`, `build_parser()`, `main_async()`, `main()` | CLI args + `config.toml` + `input_dir/*.json` -> `json/`, `details/translation_details.json`, `pairs/translation_pairs.txt`, `failed_entries.json` (only on failures), optional retained `state/checkpoint.json`, `logs/`; `--retry-failed` -> atomically updated outputs/pairs/details and updated/cleared report; `--resume` -> checkpoint-seeded continuation; `--dry-run` -> console-only preview (no artifacts) |
 
 ---
 
 ## 3. Tooling Package (`tool/`)
 
-`tool/__init__.py` is an empty package marker (0 lines). The 11 scripts (10 user CLI utilities + 1 developer guardrail script) total **1,387 lines**:
+`tool/__init__.py` is an empty package marker (0 lines). The 12 scripts (11 user CLI utilities + 1 developer guardrail script) total **1,722 lines**:
 
 | Script | Lines | Console Script / Invocation | Role | Key Functions | Inputs -> Outputs |
 | --- | ---: | --- | --- | --- | --- |
@@ -104,6 +106,7 @@ lom-vie-translate/
 | `tool/filter_languages.py` | ~44 | `python -m tool.filter_languages` | Splits raw JSON dumps into `<dst_base_folder>/<Language>/` subdirectories based on top-level `"Language"`. | `filter_json_by_language()` | `--src_folder` -> `--dst_base_folder/<Language>/` |
 | `tool/convert_translation_details.py` | ~82 | `python -m tool.convert_translation_details` | Migrates legacy dictionary-keyed `translation_details.json` files to the current list-of-objects schema. | `convert_old_to_new_format()`, `main()` | `--input-file` (dict JSON) -> `--output-file` (list JSON) |
 | `tool/translation_mapper.py` | ~115 | `python -m tool.translation_mapper` | Diagnostic inspector printing each entry's `original_text`, `raw_translated_text`, and matched glossary terms to stdout. | `load_entries()`, `map_translation_context()`, `map_all_files()`, `main()` | `--input-dir` (or `config.toml`) + glossary -> stdout mapping report |
+| `tool/export_diff.py` | ~335 | `lom-export-diff` (`python -m tool.export_diff`) | Export side-by-side UTF-8 HTML/CSV proofreading diffs from `translation_details.json` with optional glossary highlights and `failed_entries.json` validation warnings. | `render_diff_html()`, `render_diff_csv()`, `export_diff()`, `build_parser()`, `main()`, `main_cli()` | `translation_details.json` (+ optional glossary file & failed-entries report) -> atomic `.html`/`.csv` proofreading diff |
 | `tool/dev_checks.py` | ~198 | `python -m tool.dev_checks <subcommand>` (pre-commit hooks) | Developer guardrail CLI: Conventional Commit validation (`commit-msg`), staged-file secret/artifact hygiene (`hygiene`), and relative markdown link checking (`doc-links`). | `validate_commit_message()`, `check_staged_paths()`, `get_staged_files()`, `check_doc_links()`, `build_parser()`, `main()`, `main_cli()` | Commit-message file / staged paths / Markdown tree -> exit `0` or violation report on stderr |
 
 ---
@@ -121,6 +124,7 @@ flowchart LR
         t_rm["tool/build_relationship_matrix.py"]
         t_ig["tool/improve_glossary.py"]
         t_tm["tool/translation_mapper.py"]
+        t_ed["tool/export_diff.py"]
         t_std["Standalone stdlib scripts:\ncreate_glossary, filter_entries_by_category,\nfilter_languages, convert_translation_details, dev_checks"]
     end
 
@@ -193,6 +197,10 @@ flowchart LR
     t_tm --> s_cfg
     t_tm --> s_gl
     t_tm --> s_ut
+
+    t_ed --> s_fp
+    t_ed --> s_gl
+    t_ed --> s_ut
 ```
 
 ---
@@ -226,6 +234,7 @@ The project is managed strictly with **`uv`** (`uv.lock` committed) and built wi
 | `lom-patch-game` | `tool.patch_game:main_cli` | Build standalone patch bundles/zips, install into `Mortal_Data/` with `.bak` backups, or restore backups. |
 | `lom-build-flowchart` | `tool.build_story_flowchart:main_cli` | Build `story_flowchart.json` directly from `Mortal_Data/`. |
 | `lom-build-matrix` | `tool.build_relationship_matrix:main_cli` | Build (and optionally LLM-enrich) `relationship_matrix.json` from `story_flowchart.json`. |
+| `lom-export-diff` | `tool.export_diff:main_cli` | Export side-by-side HTML/CSV proofreading diffs from `translation_details.json` with optional glossary highlights and validation warnings. |
 
 ---
 

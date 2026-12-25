@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import math
 import re
 import time
 from collections import OrderedDict
@@ -16,6 +17,7 @@ from src.file_processor import (
     CHECKPOINT_FILENAME,
     FAILED_ENTRIES_FILENAME,
     CheckpointManager,
+    classify_entry_category,
     load_failed_entries_report,
     process_json_file,
     retry_failed_entries,
@@ -27,10 +29,13 @@ from src.glossary import (
     load_old_translations_async,
 )
 from src.logger import logger
+from src.prompt_preparer import prepare_prompt_data
 from src.translator import TranslationEngine
 from src.utils import (
+    SPECIAL_CHARS,
     async_atomic_write_json,
     async_atomic_write_text,
+    parse_json_entries,
     postprocess_text,
 )
 
@@ -195,6 +200,178 @@ def _apply_recovered_pairs(lines: list[str], recovered_pairs: list[tuple[str, st
             lines.append(prefix + escaped_translated)
 
 
+async def build_dry_run_report(
+    *,
+    input_dir: str | Path,
+    mode: str,
+    glossary_text: dict[str, str] | None = None,
+    translation_cache: dict[str, str] | None = None,
+    category_tasks: dict[str, str] | None = None,
+    routes_by_task: dict[str, list[ResolvedRoute]] | None = None,
+    flowchart: Any | None = None,
+    relationship_matrix: Any | None = None,
+    dialogue_window: int = 4,
+) -> dict[str, Any]:
+    """Estimate cache hits, translation counts, volume, and routes without LLM calls.
+
+    The simulation mirrors the per-entry cache order in ``process_entry()``:
+    empty/special short-circuit, glossary exact match, in-run pair cache
+    (``{Name}::{Original}`` for story-contextual entries, bare text otherwise),
+    then old-translation cache. Entries that would reach the LLM are counted by
+    routing category and add to the estimated source character volume.
+    """
+    glossary_map = glossary_text or {}
+    old_cache = translation_cache or {}
+    input_path = Path(input_dir)
+    files = sorted(input_path.glob("*.json"))
+
+    files_scanned = 0
+    total_entries = 0
+    entries_by_category: dict[str, int] = {category: 0 for category in ROUTING_CATEGORIES}
+    to_translate_by_category: dict[str, int] = {category: 0 for category in ROUTING_CATEGORIES}
+    cache_hits = {"glossary": 0, "pairs": 0, "old_cache": 0}
+    skipped = {"empty": 0, "special_chars": 0}
+    shared_seen: set[str] = set()
+    contextual_seen: set[str] = set()
+    estimated_characters = 0
+
+    for file_path in files:
+        try:
+            async with aiofiles.open(file_path, encoding="utf-8") as f:
+                content = await f.read()
+            data = json.loads(content)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict) or data.get("Language") != "ChineseSimplified":
+            continue
+        files_scanned += 1
+        entries_list, _ = parse_json_entries(data)
+        prompt_data_list, _ = await prepare_prompt_data(
+            original_file_path=file_path,
+            original_data=data,
+            original_to_translated=glossary_map,
+            flowchart=flowchart,
+            relationship_matrix=relationship_matrix,
+            dialogue_window=dialogue_window,
+        )
+        dict_entries = [entry for entry in entries_list if isinstance(entry, dict)]
+        for entry, prompt_data in zip(dict_entries, prompt_data_list, strict=False):
+            total_entries += 1
+            default_category = classify_entry_category(entry, prompt_data)
+            entries_by_category[default_category] = entries_by_category.get(default_category, 0) + 1
+
+            name = str(entry.get("Name") or entry.get("key") or "")
+            raw_text = entry.get("Text")
+            if raw_text is None:
+                raw_text = entry.get("value")
+            original_text = str(raw_text or "").strip()
+
+            if not original_text:
+                skipped["empty"] += 1
+                continue
+            if original_text in SPECIAL_CHARS:
+                skipped["special_chars"] += 1
+                continue
+            if glossary_map.get(original_text):
+                cache_hits["glossary"] += 1
+                continue
+
+            has_story_context = isinstance(prompt_data, dict) and bool(
+                prompt_data.get("story_context_header")
+            )
+            context_cache_key = f"{name}::{original_text}"
+            if has_story_context:
+                if context_cache_key in contextual_seen:
+                    cache_hits["pairs"] += 1
+                    continue
+            elif original_text in shared_seen:
+                cache_hits["pairs"] += 1
+                continue
+
+            if old_cache.get(original_text):
+                cache_hits["old_cache"] += 1
+                continue
+
+            to_translate_by_category[default_category] = (
+                to_translate_by_category.get(default_category, 0) + 1
+            )
+            estimated_characters += len(original_text)
+            if has_story_context:
+                contextual_seen.add(context_cache_key)
+            else:
+                shared_seen.add(original_text)
+
+    cache_hits["total"] = cache_hits["glossary"] + cache_hits["pairs"] + cache_hits["old_cache"]
+    entries_to_translate = sum(to_translate_by_category.values())
+    routes_summary = {
+        task_name: [route.route_label for route in task_routes]
+        for task_name, task_routes in (routes_by_task or {}).items()
+    }
+    return {
+        "mode": mode,
+        "files_total": len(files),
+        "files_scanned": files_scanned,
+        "total_entries": total_entries,
+        "entries_by_category": entries_by_category,
+        "to_translate": entries_to_translate,
+        "to_translate_by_category": to_translate_by_category,
+        "estimated_characters": estimated_characters,
+        "estimated_tokens": math.ceil(estimated_characters / 4) if estimated_characters else 0,
+        "cache_hits": cache_hits,
+        "skipped": skipped,
+        "category_tasks": dict(category_tasks or {}),
+        "routes_by_task": routes_summary,
+    }
+
+
+def log_dry_run_report(report: dict[str, Any]) -> None:
+    """Log a human-readable dry-run preview to the console."""
+    cache_hits = report["cache_hits"]
+    skipped = report["skipped"]
+    category_counts = report["to_translate_by_category"]
+    entries_by_category = report["entries_by_category"]
+    logger.info(
+        "Dry-run preview (zero LLM calls; no translation outputs, checkpoint, or logs written):"
+    )
+    logger.info(
+        f"  Files scanned: {report['files_scanned']} "
+        f"(ChineseSimplified of {report['files_total']} input JSON files)"
+    )
+    logger.info(
+        f"  Entries scanned: {report['total_entries']} "
+        f"(story={entries_by_category.get('story', 0)}, ui={entries_by_category.get('ui', 0)})"
+    )
+    logger.info(
+        "  Estimated cache hits: "
+        f"glossary={cache_hits['glossary']}, pairs={cache_hits['pairs']}, "
+        f"old_cache={cache_hits['old_cache']} (total={cache_hits['total']})"
+    )
+    logger.info(
+        f"  Skipped without LLM: empty={skipped['empty']}, special_chars={skipped['special_chars']}"
+    )
+    logger.info(
+        f"  Entries needing translation: {report['to_translate']} "
+        f"(story={category_counts.get('story', 0)}, ui={category_counts.get('ui', 0)})"
+    )
+    logger.info(
+        f"  Estimated volume: {report['estimated_characters']} characters "
+        f"(~{report['estimated_tokens']} tokens)"
+    )
+    if report["category_tasks"]:
+        logger.info(
+            "  Category tasks: "
+            + ", ".join(
+                f"{category} -> '{task_name}'"
+                for category, task_name in report["category_tasks"].items()
+            )
+        )
+    for task_name, route_labels in report["routes_by_task"].items():
+        logger.info(
+            f"  Active route chain for task '{task_name}': "
+            + (" -> ".join(route_labels) if route_labels else "(none)")
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Chinese to Vietnamese translation tool",
@@ -309,6 +486,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to checkpoint state file (overrides [run].checkpoint_file)",
     )
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview cache hits, entry counts by category, estimated volume, and active routes without LLM calls or writing outputs",
+    )
+    parser.add_argument(
         "--provider",
         default=None,
         help="Override primary provider for the selected task",
@@ -367,6 +549,7 @@ async def main_async(argv: list[str] | None = None) -> None:
     checkpoint_file_arg = (
         args.checkpoint_file if args.checkpoint_file is not None else run_cfg.checkpoint_file
     )
+    dry_run = bool(args.dry_run)
 
     # --- Argument & Route Validation ---
     if not mode or mode not in VALID_MODES:
@@ -375,6 +558,10 @@ async def main_async(argv: list[str] | None = None) -> None:
         parser.error("--raw-dir is required for --mode=improve")
     if mode == "glossary" and (args.resume is True or args.checkpoint_file is not None):
         parser.error("--resume and --checkpoint-file are not supported in glossary mode.")
+    if dry_run and mode == "glossary":
+        parser.error("--dry-run is not supported in glossary mode.")
+    if dry_run and args.retry_failed:
+        parser.error("--dry-run cannot be combined with --retry-failed.")
 
     retry_failed_path: Path | None = None
     failed_records: list[dict[str, Any]] = []
@@ -440,7 +627,10 @@ async def main_async(argv: list[str] | None = None) -> None:
 
     retry_failed_active = retry_failed_path is not None
     auto_sync_active = mode == "glossary" or (
-        not retry_failed_active and run_cfg.auto_sync_glossary and not args.no_auto_glossary
+        not dry_run
+        and not retry_failed_active
+        and run_cfg.auto_sync_glossary
+        and not args.no_auto_glossary
     )
     glossary_task = (
         "improve_glossary"
@@ -465,15 +655,17 @@ async def main_async(argv: list[str] | None = None) -> None:
         if glossary_routes:
             glossary_max_concurrent = glossary_routes[0].max_concurrent
 
-    # Enable file logging only after CLI parsing and validation succeed
-    logger.enable_file_logging()
+    # Enable file logging only after CLI parsing and validation succeed.
+    # Dry-run previews stay console-only and never create logs/ or output artifacts.
+    if not dry_run:
+        logger.enable_file_logging()
 
-    # --- Setup Output Directories (skipped in glossary-only mode) ---
+    # --- Setup Output Directories (skipped in glossary-only and dry-run modes) ---
     base_output_dir = Path(output_dir)
     json_output_dir = Path(json_output_dir_arg or base_output_dir / "json")
     details_output_dir = Path(details_output_dir_arg or base_output_dir / "details")
     pairs_output_dir = Path(pairs_output_dir_arg or base_output_dir / "pairs")
-    if mode != "glossary":
+    if mode != "glossary" and not dry_run:
         for dir_path in [json_output_dir, details_output_dir, pairs_output_dir]:
             dir_path.mkdir(parents=True, exist_ok=True)
 
@@ -483,6 +675,9 @@ async def main_async(argv: list[str] | None = None) -> None:
         logger.info(
             f"Task '{route_task}' routes: {', '.join(route.route_label for route in routes)}"
         )
+        logger.info(f"Input directory: {json_dir}")
+    elif dry_run:
+        logger.info(f"Starting dry-run preview in '{mode}' mode.")
         logger.info(f"Input directory: {json_dir}")
     else:
         logger.info(f"Starting translation in '{mode}' mode.")
@@ -642,6 +837,21 @@ async def main_async(argv: list[str] | None = None) -> None:
         logger.info(f"Loaded {len(glossary_text)} glossary entries.")
     if translation_cache:
         logger.info(f"Loaded {len(translation_cache)} old translation pairs for cache.")
+
+    if dry_run:
+        report = await build_dry_run_report(
+            input_dir=json_dir,
+            mode=mode,
+            glossary_text=glossary_text,
+            translation_cache=translation_cache,
+            category_tasks=category_tasks,
+            routes_by_task=resolved_routes_by_task,
+            flowchart=flowchart,
+            relationship_matrix=relationship_matrix,
+            dialogue_window=dialogue_window,
+        )
+        log_dry_run_report(report)
+        return
 
     if retry_failed_active and retry_failed_path is not None:
         details_file = details_output_dir / "translation_details.json"

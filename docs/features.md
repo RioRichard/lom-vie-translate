@@ -154,6 +154,11 @@ Every `translate`/`improve` run produces:
 - **Structured Batch Prompt & Strict Parsing**: `TranslationEngine.translate_batch()` sends one JSON-output prompt listing `id`, `name`, marker-space `text`, optional `raw_translation`, and optional glossary pairs per item and requires a strict JSON response containing every expected id exactly once (`validate_translation` runs per item). Responses accept the documented `{"translations": [...]}` object (optionally fenced), a top-level list, or an id-to-text mapping; missing/duplicate/extra ids or malformed JSON fail the batch.
 - **Fail-Closed Per-Item Validation & Fallback**: Any batch call failure, malformed/partial response, hard-invalid item, or empty post-processed item fails the whole chunk and automatically falls back to individual `process_entry()` calls for every item in that chunk. Final output order, `translation_pairs`, details, checkpoint records, `failed_entries.json`, and validation stats remain identical to single-entry execution; failed fallback entries are never cached or marked completed.
 
+### 12. Dry-Run Preview & Proofreading Diff Export (Stage 9 / M3.5)
+
+- **Zero-Call `--dry-run` Preview**: `lom-translate --dry-run` previews a `translate`/`improve` run without calling `litellm.acompletion`, skipping pre-flight glossary LLM sync, and without creating output directories, translated JSONs, details/pairs, failed reports, checkpoints, or log files. It loads existing glossary/cache files read-only and reports files/entries scanned, estimated cache hits (`glossary`, in-run `pairs`, `old_cache`), empty/`SPECIAL_CHARS` skips, entries needing translation by category (`story`/`ui`), estimated source characters and tokens, category-to-task mapping, and active route chain per task. Rejected in `glossary` mode and with `--retry-failed`.
+- **Proofreading Diff Export (`lom-export-diff` / `tool/export_diff.py`)**: Reusable `render_diff_html()`, `render_diff_csv()`, and `export_diff()` helpers plus a CLI export side-by-side UTF-8 HTML or CSV from `translation_details.json` with `Name`, `Original`, `Raw`, `Translated`, optional glossary highlights (matched source/target terms highlighted in HTML, glossary column in CSV), and optional validation warnings joined from `failed_entries.json` by `Name` + stripped `Original`. Outputs are written atomically; `.csv` suffix selects CSV unless `--format` is specified.
+
 ---
 
 ## Phased Improvement Roadmap
@@ -198,10 +203,10 @@ The roadmap tracks completed modernization work and upcoming enhancements inform
 - **Fast Glossary Matching** *(Completed — Stage 3 / M2.1)*: Replaced the linear substring scan in `find_original_matches` with a cached `pyahocorasick` Aho-Corasick automaton (automatic content-snapshot invalidation, bounded 8-entry cache, exact longest-first parity incl. nested matches).
 - **Shared Atomic UTF-8/JSON Persistence** *(Completed — Stage 4 / M2.2)*: Added `src/utils.py` atomic text/JSON write helpers with sibling temp files, `os.replace`, permission preservation, and error cleanup, adopted across all generated outputs, glossaries, flowcharts, matrices, and CLI tool writers.
 
-### Phase 3 — Workflow & Developer Experience *(Planned)*
+### Phase 3 — Workflow & Developer Experience *(Completed)*
 
-- **Dry-Run Preview (`--dry-run`)**: Estimate cache hit rates, token volume, active routes, and projected cost without making LLM calls.
-- **Human Proofreading Diff Export**: Export side-by-side HTML/CSV diffs (`Original`, `Raw`, `Translated`, glossary highlights) for community editors, recognizing that human review is the dominant quality bottleneck in localization pipelines — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
+- **Dry-Run Preview (`--dry-run`)** *(Completed — Stage 9 / M3.5)*: `lom-translate --dry-run` estimates cache hit rates (`glossary`/`pairs`/`old_cache`), entries to translate by category, character/token volume, and active route chains with zero LLM calls and no output/checkpoint/log artifacts.
+- **Human Proofreading Diff Export** *(Completed — Stage 9 / M3.5)*: `lom-export-diff` (`tool/export_diff.py`) exports side-by-side HTML/CSV diffs (`Name`, `Original`, `Raw`, `Translated`, glossary highlights, validation warnings) for community editors, recognizing that human review is the dominant quality bottleneck in localization pipelines — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
 - *Completed in Phase 0.5:* Local `pre-commit` hooks and CI now enforce formatting, lint, `mypy`, tests, doc links, staged-file hygiene, and Conventional Commit validation.
 
 ---

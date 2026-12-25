@@ -3045,3 +3045,164 @@ async def test_retry_failed_entries_batches_short_ui_entries(
         {"Name": "UI/Confirm", "Original": "确认", "Raw": None, "Translated": "Xác nhận"},
         {"Name": "UI/Cancel", "Original": "取消", "Raw": None, "Translated": "Hủy bỏ"},
     ]
+
+
+async def test_main_cli_dry_run_flag_and_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = build_parser()
+    assert parser.parse_args(["--dry-run"]).dry_run is True
+
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": [{"Name": "UI/Only", "Text": "确认"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-m",
+                "glossary",
+                "-id",
+                str(input_dir),
+                "--dry-run",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-id",
+                str(input_dir),
+                "--dry-run",
+                "--retry-failed",
+                str(tmp_path / "missing_failed_entries.json"),
+            ]
+        )
+    assert not (cwd / "logs").exists()
+
+
+async def test_main_dry_run_previews_cache_categories_volume_and_routes_without_side_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_path = _write_cli_test_config(tmp_path)
+    config_text = (
+        config_path.read_text(encoding="utf-8").replace(
+            "auto_sync_glossary = false", "auto_sync_glossary = true"
+        )
+        + """
+[tasks.translate_story]
+primary = { provider = "local", tier = "t", model = "m" }
+max_global_retries = 0
+
+[tasks.translate_ui]
+primary = { provider = "local", tier = "t", model = "m" }
+max_global_retries = 0
+"""
+    )
+    config_path.write_text(config_text, encoding="utf-8")
+
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": {
+                    "Array": [
+                        {"Name": "Story/S1_L1", "Text": "师兄请留步"},
+                        {"Name": "UI/Confirm", "Text": "确认"},
+                        {"Name": "UI/Setting", "Text": "设置"},
+                        {"Name": "UI/Back", "Text": "返回"},
+                        {"Name": "UI/BackAgain", "Text": "返回"},
+                        {"Name": "UI/Special", "Text": "？？？"},
+                        {"Name": "UI/Empty", "Text": "   "},
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (input_dir / "english.json").write_text(
+        json.dumps(
+            {
+                "Language": "English",
+                "entries": [{"Name": "UI/English", "Text": "Confirm"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    glossary_path = tmp_path / "glossary.json"
+    glossary_path.write_text(
+        json.dumps(
+            [
+                {
+                    "Name": "UI/Confirm",
+                    "Original": "确认",
+                    "Translated": "Xác nhận",
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    old_file = tmp_path / "old_pairs.txt"
+    old_file.write_text("设置=Cài đặt\n", encoding="utf-8")
+
+    mock_completion = AsyncMock(return_value=_make_response("Không được gọi"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(output_dir),
+            "-gf",
+            str(glossary_path),
+            "-olf",
+            str(old_file),
+            "--dry-run",
+        ]
+    )
+
+    assert mock_completion.await_count == 0
+    assert not output_dir.exists()
+    assert not (cwd / "logs").exists()
+    report_output = capsys.readouterr().out
+    assert "Dry-run preview" in report_output
+    assert "Files scanned: 1 (ChineseSimplified of 2 input JSON files)" in report_output
+    assert "Entries scanned: 7 (story=1, ui=6)" in report_output
+    assert "Estimated cache hits: glossary=1, pairs=1, old_cache=1 (total=3)" in report_output
+    assert "Skipped without LLM: empty=1, special_chars=1" in report_output
+    assert "Entries needing translation: 2 (story=1, ui=1)" in report_output
+    assert "Estimated volume: 7 characters (~2 tokens)" in report_output
+    assert "Category tasks: story -> 'translate_story', ui -> 'translate_ui'" in report_output
+    assert "Active route chain for task 'translate_story': local.t.m" in report_output
+    assert "Active route chain for task 'translate_ui': local.t.m" in report_output

@@ -9,6 +9,7 @@ An asynchronous Python 3.12 localization toolkit for translating ***Legend of Mo
 - **Multi-Provider Async Engine (`litellm`):** Route tasks across local OpenAI-compatible servers (`local_openai`: LM Studio, llama.cpp, vLLM) and cloud APIs (`gemini`, `openrouter`) with per-`(provider, tier)` multi-key round-robin rotation, independent rate limits, optional category-aware `Story/` vs UI task profiles, and fallback chains.
 - **Pre-Flight Glossary Auto-Check & Sync:** Automatically extract 4 term categories (`characters`, `martial_arts`, `locations`, `items_lore`), invalidate outdated `Original` text, translate missing terms in dependency waves, write `glossary.json` + `glossary.txt`, and sync character `vi_name` into flowchart and relationship files (`-m glossary` or automatic before `translate`/`improve`).
 - **Failure-Safe 3-Tier Caching & Structured Outputs:** Exact glossary lookup → in-run deduplication (never caches failed LLM calls) → optional old-translation cache, exporting per-file JSONs, `translation_details.json`, `translation_pairs.txt`, a `failed_entries.json` report when failures remain (recoverable via `--retry-failed`), crash-safe incremental checkpoints (`--resume`), and lazy masked logs. Optional `[batching]` mode reduces API calls for short non-story strings via strict JSON multi-item prompts with per-item validation and single-entry fallback.
+- **Dry-Run Preview & Proofreading Diffs:** `lom-translate --dry-run` previews cache hits, category counts, estimated volume, and active routes with zero LLM calls and no artifacts; `lom-export-diff` exports UTF-8 side-by-side HTML/CSV proofreading diffs with glossary highlights and validation warnings.
 
 ---
 
@@ -80,6 +81,14 @@ Add your API keys (comma-separated per tier for rotation) to `.env`, or leave `L
 .venv/bin/lom-translate -c config.toml -m translate -id Resource/LeanLocalJson -od translated_output \
     --resume
 
+# Preview cache hits, category counts, volume, and active routes with zero LLM calls/artifacts
+.venv/bin/lom-translate -c config.toml -m translate -id Resource/LeanLocalJson -od translated_output \
+    --dry-run
+
+# Export a UTF-8 side-by-side HTML/CSV proofreading diff with glossary highlights
+.venv/bin/lom-export-diff -d translated_output/details/translation_details.json \
+    -o translated_output/proofreading_diff.html -gf Resource/glossary/glossary.json
+
 # Verify formatting, lint, types, tests, and local hooks (strictly inside .venv)
 .venv/bin/ruff format --check .
 .venv/bin/ruff check .
@@ -100,14 +109,14 @@ Browse the master index at [`docs/README.md`](./docs/README.md), or jump straigh
 | --- | --- | --- |
 | **Overview** | [`docs/README.md`](./docs/README.md) | Master documentation hub and suggested reading paths. |
 | **Users** | [`docs/features.md`](./docs/features.md) | Implemented v0.2.0 capabilities and Phased Improvement Roadmap (Phases 0–3). |
-| **Users** | [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) | Live v2 refactor **Session Progress Board**, Stage 0a–9 cards, cross-session protocol, and acceptance criteria (M0–M3.4 complete, Stage 9 planned). |
+| **Users** | [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) | Live v2 refactor **Session Progress Board**, Stage 0a–9 cards, cross-session protocol, and acceptance criteria (all v2 stages M0–M3.5 complete). |
 | **Users** | [`docs/configuration.md`](./docs/configuration.md) | Complete `.env` and `config.toml` schema, provider presets, and CLI route overrides. |
-| **Users** | [`docs/cli-usage.md`](./docs/cli-usage.md) | All `lom-translate` modes/flags, 6 installed console scripts, 10 user `tool/` utilities, and developer guardrails. |
+| **Users** | [`docs/cli-usage.md`](./docs/cli-usage.md) | All `lom-translate` modes/flags (including `--dry-run`), 7 installed console scripts, 11 user `tool/` utilities, and developer guardrails. |
 | **Users** | [`docs/troubleshooting.md`](./docs/troubleshooting.md) | Common issues, rate limits, local server tips, `.bak` restore, and format caveats. |
 | **Architecture** | [`docs/architecture.md`](./docs/architecture.md) | Mermaid architecture diagrams, async pipeline, retry/fallback engine, and data schemas. |
 | **Architecture** | [`docs/modules.md`](./docs/modules.md) | Repository layout, dependency graph, and module map for `src/` and `tool/`. |
 | **Architecture** | [`docs/function-reference.md`](./docs/function-reference.md) | Detailed function-by-function walkthrough of algorithms and invariants. |
-| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, Ruff/mypy/pre-commit gates, and full catalog of all 152 tests (11 test files). |
+| **QA & Domain** | [`docs/testing.md`](./docs/testing.md) | Running tests, mocking/fixture patterns, Ruff/mypy/pre-commit gates, and full catalog of all 156 tests (12 test files). |
 | **QA & Domain** | [`docs/game-text-integrity.md`](./docs/game-text-integrity.md) | UTF-8 rules, preserved *Legend of Mortal* markers, *xưng hô* tone, and Unity v22 invariants. |
 | **Contributors** | [`docs/contributing.md`](./docs/contributing.md) | Dev setup, Ruff/mypy/Python 3.12 standards, adding providers/tools/tests, and PR checklist. |
 | **Contributors** | [`docs/agent-workflow.md`](./docs/agent-workflow.md) | AI/coding agent guardrails, 7-step workflow, pre-commit gates, and doc-sync matrix. |

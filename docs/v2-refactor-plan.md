@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Stage 5 (`M3.1`) through Stage 8 (`M3.4`) are complete; Stage 9 (`M3.5`) is next. Stage 9 is **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** All planned v2 stages are complete: Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Milestone 3 (Stages 5–9 / `M3.1`–`M3.5`). Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -37,8 +37,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | **Done** | `1580c58` | 131 collected (11 test modules) | Completed |
 | **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | **Done** | `5a8ad6c` | 137 collected (11 test modules) | Completed |
 | **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | **Done** | `ae409e6` | 141 collected (11 test modules) | Completed |
-| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | **Done** | `HEAD` | 152 collected (11 test modules) | Start **Stage 9 (`M3.5`)** |
-| **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Ready (Depends on Stages 3, 4 & 7) |
+| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | **Done** | `4a95e37` | 152 collected (11 test modules) | Completed |
+| **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | **Done** | `HEAD` | 156 collected (12 test modules) | Completed — v2 plan complete |
 
 > **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
 >
@@ -55,6 +55,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 7 handoff note:** `src/config.py` adds `ROUTING_CATEGORIES = ("story", "ui")` plus `AppConfig.resolve_task_for_category(mode, category)` (optional `<mode>_<category>` task, falling back to `<mode>`) and `resolve_category_routes()`. `src/file_processor.py` adds `classify_entry_category()` (`Story/` prefix or prompt `story_context_header`/`script_id` -> `story`; all other entries -> `ui`) and `resolve_entry_task_name()`; `process_entry()` uses explicit `task_name` when supplied, otherwise resolves category tasks, and `process_json_file()`/`retry_failed_entries()` omit the fixed mode task so both paths route per entry while preserving cache isolation, script order, and dialogue windows. `src/main.py` resolves and validates CLI route overrides for the default task plus all active configured category tasks before logging and logs the category-to-task mapping; `config.toml.template` documents commented `translate_story`/`translate_ui`/`improve_story`/`improve_ui` examples. Suite is 141 collected tests (125 test functions across 11 modules); Stage 8 (`M3.4`) starts from a clean tree.
 >
 > **Stage 8 handoff note:** `src/config.py` adds `BatchingConfig` (`enabled=False`, `batch_size >= 2` default `4`, `max_entry_chars >= 1` default `80`, `eligible_categories=["ui"]`) and `AppConfig.batching`; config validation rejects unknown categories and always rejects `"story"`. `src/translator.py` adds `BatchTranslationItem`, `BatchTranslationResult`, `build_batch_translation_prompt()`, `parse_batch_translation_response()`, `_request_batch_content()`, and `TranslationEngine.translate_batch()` (one structured JSON call, strict per-id parsing accepting fenced list/dict/top-level list shapes, per-item `validate_translation()` + auto-heal + postprocess, soft warnings surfaced as `soft_accepted`, any malformed/partial/hard-invalid/empty item failing the whole batch). `src/file_processor.py` adds `_get_batching_config()`, `is_batch_eligible_entry()` (excludes story/`story_context_header`/`script_id`, non-`translate`/`improve` modes, disabled config, long/`SPECIAL_CHARS`/malformed entries, glossary/in-run pair/old-cache/checkpoint hits), `_make_batch_item()`, `_run_validated_batch()`, and `_record_batch_validation_warnings()`; both `process_json_file()` and `retry_failed_entries()` group eligible `unmapped_items` by resolved task in source order into chunks of `>= 2` (max `batch_size`) and fall back to individual `run_single_entry()`/`run_retry_entry()` calls for every item in a failed chunk via `asyncio.gather()`, preserving output order, shared-pair/checkpoint/`failed_entries.json` semantics, and validation stats. Story entries and mapped script groups are never batched; default `enabled=false` preserves existing single-entry behavior. Suite is 152 collected tests (136 test functions across 11 modules); Stage 9 (`M3.5`, `--dry-run` preview + proofreading diff export) starts from a clean tree.
+>
+> **Stage 9 handoff note:** `src/main.py` adds `--dry-run` for `translate`/`improve` (rejected in `glossary` mode and with `--retry-failed`): it validates config/routes as usual, skips pre-flight glossary LLM sync, loads existing glossary/cache files read-only, keeps logs console-only, writes no output directories/JSON/details/pairs/checkpoint/report, and logs a preview from `build_dry_run_report()`/`log_dry_run_report()` covering files/entries scanned, estimated cache hits (`glossary`/`pairs`/`old_cache`), empty/`SPECIAL_CHARS` skips, entries needing translation by category (`story`/`ui`), estimated source characters and `ceil(chars/4)` tokens, category task mapping, and active route chain per task without calling `litellm.acompletion`. New `tool/export_diff.py` (`lom-export-diff` console script) exports UTF-8 side-by-side HTML or CSV proofreading diffs from `translation_details.json` via reusable `render_diff_html()`, `render_diff_csv()`, and `export_diff()` functions plus CLI (`-d/--details`, `-o/--output`, `--format html|csv`, `-gf/--glossary-file`, `-fe/--failed-entries`, `--title`); optional glossary files highlight matched source/target terms (`<mark class="glossary">` in HTML, `Glossary` column in CSV) using `find_original_matches()`, and optional `failed_entries.json` reports attach `ValidationWarnings` keyed by `Name` + stripped `Original` (`Validation Warnings` column / warning spans). Exports use `atomic_write_text()` with no `.tmp` leftovers. Suite is 156 collected tests (140 test functions across 12 modules); the v2 plan is complete.
 
 ---
 
@@ -222,7 +224,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 8 Complete; Stage 9 Planned)*
+### Milestone 3 — Reliability, Throughput & Workflow UX *(Completed — Stages 5–9 Done)*
 
 #### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Done — `1580c58`)*
 
@@ -288,7 +290,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings *(Done — `HEAD`)*
+#### Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings *(Done — `4a95e37`)*
 
 **Goal:** Reduce API overhead and improve throughput for short UI/item/skill labels by batching them into structured multi-item prompts with automatic single-entry fallback.
 
@@ -309,7 +311,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 9 (`M3.5`) — `--dry-run` Preview & Proofreading Diff Export *(Planned)*
+#### Stage 9 (`M3.5`) — `--dry-run` Preview & Proofreading Diff Export *(Done — `HEAD`)*
 
 **Goal:** Give users cost/throughput visibility before running and human-reviewable side-by-side diffs after running.
 
@@ -317,16 +319,16 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 **Target files:** `src/main.py`, new `tool/export_diff.py` (if implemented as a standalone utility, register/document it), tests; docs (`docs/cli-usage.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/features.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
 
 **Implementation checklist:**
-- [ ] Add `--dry-run` to `lom-translate`: perform zero LLM calls, report cache hit estimate (glossary/pairs/old cache), entries to translate by category, approximate token/character volume, and active route chain; avoid writing translation outputs.
-- [ ] Add proofreading diff export (side-by-side HTML and/or CSV: `Name`, `Original`, `Raw`, `Translated`, glossary highlights, validation warnings) as a reusable function/CLI (`tool/export_diff.py`).
-- [ ] Document flags/usage and keep exports UTF-8 (`ensure_ascii=False` for JSON/data artifacts).
+- [x] Add `--dry-run` to `lom-translate`: perform zero LLM calls, report cache hit estimate (glossary/pairs/old cache), entries to translate by category, approximate token/character volume, and active route chain; avoid writing translation outputs.
+- [x] Add proofreading diff export (side-by-side HTML and/or CSV: `Name`, `Original`, `Raw`, `Translated`, glossary highlights, validation warnings) as a reusable function/CLI (`tool/export_diff.py`).
+- [x] Document flags/usage and keep exports UTF-8 (`ensure_ascii=False` for JSON/data artifacts).
 
 **Acceptance tests & checks:**
-- [ ] Dry-run tests assert zero calls to `litellm.acompletion`, accurate cache/task-count reporting on synthetic inputs, and no output artifact creation.
-- [ ] Export tests verify UTF-8 HTML/CSV content, side-by-side columns, glossary highlights, and validation warnings.
-- [ ] Docs updated (including any new tool script registration per `docs/agent-workflow.md` Sync Matrix).
+- [x] Dry-run tests assert zero calls to `litellm.acompletion`, accurate cache/task-count reporting on synthetic inputs, and no output artifact creation.
+- [x] Export tests verify UTF-8 HTML/CSV content, side-by-side columns, glossary highlights, and validation warnings.
+- [x] Docs updated (including any new tool script registration per `docs/agent-workflow.md` Sync Matrix).
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** `--dry-run` is wired in `src/main.py` (`build_dry_run_report()`, `log_dry_run_report()`), validates mode/report combinations before any writes, skips pre-flight glossary LLM sync, never enables file logging, and never creates output/state/log artifacts. `tool/export_diff.py` (`lom-export-diff`) supports HTML and CSV via `render_diff_html()`, `render_diff_csv()`, and `export_diff()`, loads optional glossary JSON/TXT and `failed_entries.json` warning reports, infers CSV from `.csv` output suffix (otherwise HTML), and writes atomically. Suite is 156 collected tests (140 test functions across 12 modules); the v2 refactor plan is complete and no further stages are planned.
 
 ---
 
