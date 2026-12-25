@@ -54,6 +54,17 @@ length_ratio_min_chars = 6
 short_phrase_max_chars = 60
 
 # =============================================================================
+# Multi-entry batching for short non-story strings (translate/improve)
+# =============================================================================
+
+[batching]
+enabled = false
+batch_size = 4
+max_entry_chars = 80
+# Story entries are always excluded from batching regardless of this list.
+eligible_categories = ["ui"]
+
+# =============================================================================
 # Providers
 # =============================================================================
 

@@ -62,7 +62,7 @@ OPENROUTER_PAID_API_KEYS=
 
 ## `config.toml` Architecture (`Provider -> Tier & Model -> Task`)
 
-`config.toml` has four top-level sections: `[run]`, `[validation]`, `[providers.*]`, and `[tasks.*]`.
+`config.toml` has five top-level sections: `[run]`, `[validation]`, `[batching]`, `[providers.*]`, and `[tasks.*]`.
 
 ### 1. `[run]` (`RunConfig`)
 
@@ -195,6 +195,25 @@ Controls dual-tier validation, benign token auto-healing, and bounded corrective
 - **Hard failure** appends concise Vietnamese corrective feedback (`build_corrective_prompt()`) to the next bounded route/global attempt. If attempts exhaust, the original text is returned with `TranslationResult.succeeded=False` (`validation_outcome="hard_failed"`) so failed outputs are never cached.
 - **Soft failure** re-prompts up to `soft_max_retries` on the same attempt; after exhaustion the candidate is accepted with structured warnings (`validation_outcome="soft_accepted"`).
 - **Auxiliary non-game-text calls** can pass `translate_text(..., validate_output=False)` to skip game-text validation (for example `tool/build_relationship_matrix.py` JSON enrichment, which records `validation_outcome="not_run"`).
+
+---
+
+### 5. `[batching]` (`BatchingConfig`)
+
+Controls opt-in multi-entry batching for short non-story strings in `translate`/`improve` mode (`Stage 8 / M3.4`). The table is optional; omitted fields fall back to these defaults:
+
+| Field | Type | Default | Constraint | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | `bool` | `false` | — | Master switch for multi-entry batch calls. Disabled by default so existing single-entry behavior is unchanged. |
+| `batch_size` | `int` | `4` | `>= 2` | Maximum number of eligible entries grouped into one batch call. Chunks with fewer than 2 eligible entries run as normal single-entry calls. |
+| `max_entry_chars` | `int` | `80` | `>= 1` | Maximum stripped source text length for an entry to be batch-eligible. |
+| `eligible_categories` | `list[str]` | `["ui"]` | Values must be known `ROUTING_CATEGORIES` excluding `"story"` | Categories allowed to join batches. `"story"` is always rejected at config validation; story entries are never batched regardless of this list. |
+
+**Batching semantics:**
+- Eligibility requires: `translate`/`improve` mode, batching enabled, entry category in `eligible_categories`, non-empty `Name`/`Text`, not a `SPECIAL_CHARS` entry, `len(Text.strip()) <= max_entry_chars`, and no existing answer from glossary matching, in-run `translation_pairs`, `--old-dir`/`--old-file` cache, or a resumed checkpoint record.
+- Eligible entries are grouped by resolved task name (category-aware routing from Stage 7) in source order and chunked by `batch_size`; only chunks of at least 2 entries use `TranslationEngine.translate_batch()`. Story entries, long strings, cached/glossary/resumed entries, and singleton chunks run through the existing single-entry path. Both `process_json_file()` and `retry_failed_entries()` (`--retry-failed`) batch eligible retry entries.
+- Batch prompts embed each item's `id` (entry index string), `name`, marker-space `text`, optional `raw_translation`, and optional `glossary_matches`, and require strict JSON output (`{"translations": [{"id": ..., "text": ...}]}`; an optional markdown fence, top-level list, or `translations`/`items` object mapping id to text is also accepted). Every expected id must appear exactly once with non-empty text and no extras.
+- Each batch item is validated with `validate_translation()` (auto-heal + hard/soft tiers) and post-processed. If the LLM call fails, the JSON is malformed/partial, ids are missing/duplicated/extra, or any item is hard-invalid or empty, the entire batch fails and the caller falls back to individual `process_entry()` calls for every item in that chunk, preserving output order and never caching or checkpointing failed/invalid results. Soft-only warnings are accepted and counted/logged like single-entry `soft_accepted` results.
 
 ---
 

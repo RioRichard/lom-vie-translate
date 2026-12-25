@@ -107,6 +107,27 @@ class ValidationConfig(BaseModel):
         return self
 
 
+class BatchingConfig(BaseModel):
+    """Short non-story multi-entry batching settings."""
+
+    enabled: bool = False
+    batch_size: int = Field(4, ge=2)
+    max_entry_chars: int = Field(80, ge=1)
+    eligible_categories: list[str] = Field(default_factory=lambda: ["ui"])
+
+    @model_validator(mode="after")
+    def _validate_eligible_categories(self) -> Self:
+        for category in self.eligible_categories:
+            if category not in ROUTING_CATEGORIES:
+                available = ", ".join(ROUTING_CATEGORIES)
+                raise ValueError(f"Unknown batching category '{category}' (available: {available})")
+            if category == "story":
+                raise ValueError(
+                    "Batching category 'story' is not allowed: story entries must never be batched."
+                )
+        return self
+
+
 class ResolvedRoute(BaseModel):
     provider_name: str
     tier_name: str
@@ -146,6 +167,7 @@ class AppConfig(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     tasks: dict[str, TaskConfig] = Field(default_factory=dict)
     validation: ValidationConfig = Field(default_factory=ValidationConfig)
+    batching: BatchingConfig = Field(default_factory=BatchingConfig)
 
     def _validate_route_ref(
         self,

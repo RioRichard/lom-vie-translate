@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -11,6 +12,10 @@ import litellm
 
 from src.logger import logger
 from src.utils import (
+    IMPROVE_RULE_PROMPT,
+    RULES_PROMPT,
+    START_PROMPT,
+    STORY_CONTEXT_PROMPT,
     build_corrective_prompt,
     build_translation_prompt,
     postprocess_text,
@@ -35,6 +40,191 @@ class TranslationResult:
     validation_retries: int = 0
     validation_outcome: str = "not_run"
     last_route: str | None = None
+
+
+@dataclass
+class BatchTranslationItem:
+    """One short non-story entry submitted in a structured batch prompt."""
+
+    item_id: str
+    name: str
+    original_text: str
+    raw_translation: str | None = None
+    glossary_matches: list[Any] = field(default_factory=list)
+
+
+@dataclass
+class BatchTranslationResult:
+    """Outcome of a batch LLM call with per-item validated translations."""
+
+    succeeded: bool
+    items: dict[str, TranslationResult] = field(default_factory=dict)
+    error: str | None = None
+    route_used: str | None = None
+    last_route: str | None = None
+    validation_outcome: str = "not_run"
+
+
+def _normalize_batch_glossary_pairs(glossary_matches: Any) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    if not isinstance(glossary_matches, (list, tuple)):
+        return pairs
+    for item in glossary_matches:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            orig = str(item[0]).strip()
+            trans = str(item[1]).strip()
+        elif isinstance(item, dict):
+            orig = str(
+                item.get("Original")
+                or item.get("original")
+                or item.get("orig")
+                or item.get("source")
+                or item.get("name")
+                or ""
+            ).strip()
+            trans = str(
+                item.get("Translated")
+                or item.get("translated")
+                or item.get("trans")
+                or item.get("target")
+                or item.get("translation")
+                or ""
+            ).strip()
+        else:
+            continue
+        if orig and trans:
+            pairs.append((orig, trans))
+    return pairs
+
+
+def build_batch_translation_prompt(
+    items: Sequence[BatchTranslationItem],
+    *,
+    mode: str = "translate",
+) -> str:
+    """Build a structured JSON-output prompt for short non-story entries."""
+    header = f"{START_PROMPT}\n{STORY_CONTEXT_PROMPT}\n{RULES_PROMPT.rstrip()}"
+    if mode == "improve":
+        header = f"{header}\n{IMPROVE_RULE_PROMPT}"
+
+    batch_rules = """
+Nhiệm vụ dịch theo lô (bắt buộc tuân thủ):
+- Quy tắc 6 ở trên được thay thế cho nhiệm vụ theo lô này: chỉ trả về JSON, không trả plain text.
+- Dịch từng mục trong danh sách JSON bên dưới sang Tiếng Việt; giữ nguyên mã "id" và thứ tự mục.
+- Chỉ trả về MỘT JSON object hợp lệ, không bọc markdown/code fence, không thêm giải thích hay văn bản ngoài JSON, theo đúng cấu trúc:
+{"translations": [{"id": "<mã id>", "text": "<bản dịch>"}]}
+- Mỗi "id" trong đầu vào phải xuất hiện đúng một lần; không gộp mục, không bỏ sót mục, không thêm id lạ.
+- Trường "text" chỉ chứa bản dịch; giữ nguyên 100% ký hiệu game như [|], [||], {{0:N0}}, {0:N0}, {title}, {{title}}, [{0}], [{{0}}] và thẻ rich-text.
+- Trường "name" chỉ là khóa định danh/ngữ cảnh ngắn của mục; không thêm nó vào bản dịch và không dùng nó thay cho "id".
+- Nếu mục có "raw_translation", chỉ dùng làm tham khảo và ưu tiên sửa lại xưng hô/ngữ nghĩa đúng theo văn bản gốc.
+- Nếu mục có "glossary_matches", ưu tiên dùng đúng thuật ngữ đã cho.
+""".strip()
+
+    payload_items: list[dict[str, Any]] = []
+    for item in items:
+        payload: dict[str, Any] = {
+            "id": str(item.item_id),
+            "name": item.name,
+            "text": item.original_text,
+        }
+        if item.raw_translation:
+            payload["raw_translation"] = item.raw_translation
+        glossary_pairs = _normalize_batch_glossary_pairs(item.glossary_matches)
+        if glossary_pairs:
+            payload["glossary_matches"] = [
+                {"original": orig, "translated": trans} for orig, trans in glossary_pairs
+            ]
+        payload_items.append(payload)
+
+    payload_json = json.dumps({"items": payload_items}, ensure_ascii=False, indent=2)
+    return "\n\n".join(
+        [
+            header,
+            batch_rules,
+            f"Dữ liệu đầu vào (JSON):\n{payload_json}",
+            "Trả về JSON kết quả:",
+        ]
+    )
+
+
+def _strip_json_code_fence(content: str) -> str:
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].strip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
+def parse_batch_translation_response(
+    content: str,
+    expected_ids: Sequence[str],
+) -> dict[str, str]:
+    """Parse and strictly validate a structured batch JSON response.
+
+    Accepts ``{"translations": [{"id": ..., "text": ...}, ...]}`` (with optional
+    markdown code fences), ``{"translations": {"id": "text"}}``, or a top-level
+    list of ``{"id", "text"}`` objects. Every expected ID must appear exactly
+    once with non-empty text and no unexpected IDs.
+    """
+    expected = [str(item_id) for item_id in expected_ids]
+    expected_set = set(expected)
+    if len(expected_set) != len(expected):
+        raise ValueError("Batch expected ids must be unique.")
+
+    raw_content = content if isinstance(content, str) else ""
+    try:
+        data = json.loads(_strip_json_code_fence(raw_content))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Batch response is not valid JSON: {exc.msg}") from exc
+
+    raw_translations: Any
+    if isinstance(data, dict):
+        raw_translations = data.get("translations")
+        if raw_translations is None:
+            raw_translations = data.get("items")
+    elif isinstance(data, list):
+        raw_translations = data
+    else:
+        raw_translations = None
+
+    parsed: dict[str, str] = {}
+
+    def _add_item(raw_id: Any, raw_text: Any) -> None:
+        if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int)):
+            raise ValueError("Batch item 'id' must be a string or integer.")
+        item_id = str(raw_id)
+        if not item_id:
+            raise ValueError("Batch item 'id' must not be empty.")
+        if item_id in parsed:
+            raise ValueError(f"Batch response contains duplicate id '{item_id}'.")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise ValueError(f"Batch item '{item_id}' is missing non-empty text.")
+        parsed[item_id] = raw_text
+
+    if isinstance(raw_translations, list):
+        for pos, raw_item in enumerate(raw_translations):
+            if not isinstance(raw_item, dict):
+                raise ValueError(f"Batch item at position {pos} must be a JSON object.")
+            _add_item(raw_item.get("id"), raw_item.get("text"))
+    elif isinstance(raw_translations, dict):
+        for raw_id, raw_text in raw_translations.items():
+            if isinstance(raw_text, dict):
+                raw_text = raw_text.get("text")
+            _add_item(raw_id, raw_text)
+    else:
+        raise ValueError("Batch response must contain a 'translations' list.")
+
+    missing = [item_id for item_id in expected if item_id not in parsed]
+    if missing:
+        raise ValueError(f"Batch response is missing ids: {missing}")
+    extra = sorted(item_id for item_id in parsed if item_id not in expected_set)
+    if extra:
+        raise ValueError(f"Batch response contains unexpected ids: {extra}")
+    return {item_id: parsed[item_id] for item_id in expected}
 
 
 class KeyPool:
@@ -152,6 +342,30 @@ class TranslationEngine:
             self._limiters[tier_key] = limiter
         return limiter
 
+    def _build_completion_kwargs(
+        self,
+        route: ResolvedRoute,
+        api_key: str | None,
+        prompt: str,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": route.litellm_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": route.temperature,
+            "max_tokens": route.max_tokens,
+            "timeout": route.timeout,
+            "num_retries": 0,
+        }
+        if api_key is not None:
+            kwargs["api_key"] = api_key
+        if route.api_base is not None:
+            kwargs["api_base"] = route.api_base
+        if route.extra_headers:
+            kwargs["extra_headers"] = dict(route.extra_headers)
+        if route.extra_params:
+            kwargs.update(route.extra_params)
+        return kwargs
+
     async def translate_text(
         self,
         text: str,
@@ -252,22 +466,7 @@ class TranslationEngine:
                 for attempt in range(attempts):
                     while True:
                         key_idx, api_key = pool.next_key()
-                        kwargs: dict[str, Any] = {
-                            "model": route.litellm_model,
-                            "messages": [{"role": "user", "content": current_prompt}],
-                            "temperature": route.temperature,
-                            "max_tokens": route.max_tokens,
-                            "timeout": route.timeout,
-                            "num_retries": 0,
-                        }
-                        if api_key is not None:
-                            kwargs["api_key"] = api_key
-                        if route.api_base is not None:
-                            kwargs["api_base"] = route.api_base
-                        if route.extra_headers:
-                            kwargs["extra_headers"] = dict(route.extra_headers)
-                        if route.extra_params:
-                            kwargs.update(route.extra_params)
+                        kwargs = self._build_completion_kwargs(route, api_key, current_prompt)
 
                         try:
                             async with limiter.semaphore:
@@ -442,4 +641,254 @@ class TranslationEngine:
             validation_retries=validation_retries,
             validation_outcome=outcome,
             last_route=last_attempted_route,
+        )
+
+    async def _request_batch_content(
+        self,
+        prompt: str,
+        task_name: str,
+        *,
+        name: str,
+        override_provider: str | None = None,
+        override_tier: str | None = None,
+        override_model: str | None = None,
+    ) -> tuple[str | None, str | None, str | None, str | None]:
+        """Call active routes for one batch prompt, returning raw content and metadata."""
+        routes, max_global_retries = self.config.resolve_task_routes(
+            task_name,
+            provider=override_provider,
+            tier=override_tier,
+            model=override_model,
+        )
+        if not routes:
+            error_msg = f"No routes resolved for task '{task_name}'"
+            logger.critical(error_msg)
+            return None, None, error_msg, None
+
+        last_error: str | None = None
+        last_attempted_route: str | None = None
+        for global_attempt in range(max_global_retries + 1):
+            attempted_any_route = False
+            for route in routes:
+                if route.requires_api_key and not route.api_keys:
+                    logger.warning(
+                        f"Skipping unconfigured route '{route.route_label}': "
+                        f"no API keys found in env var '{route.api_key_env}'."
+                    )
+                    if last_error is None:
+                        last_error = (
+                            f"Route '{route.route_label}' requires API keys in "
+                            f"'{route.api_key_env}'."
+                        )
+                    continue
+
+                attempted_any_route = True
+                last_attempted_route = route.route_label
+                pool = self._get_key_pool(route)
+                limiter = self._get_limiter(route)
+                attempts = (
+                    route.max_retries
+                    if route.max_retries is not None
+                    else max(len(route.api_keys), 1)
+                )
+
+                for attempt in range(attempts):
+                    key_idx, api_key = pool.next_key()
+                    kwargs = self._build_completion_kwargs(route, api_key, prompt)
+                    try:
+                        async with limiter.semaphore:
+                            await limiter.acquire_slot()
+                            logger.api_call(key_idx, api_key, route.route_label)
+                            logger.translation_start(name, prompt, route.route_label)
+                            call_start = time.monotonic()
+                            response = await litellm.acompletion(**kwargs)
+                            duration = time.monotonic() - call_start
+                    except Exception as exc:
+                        sanitized = _sanitize_error(exc, api_key)
+                        last_error = f"{route.route_label}: {sanitized}"
+                        logger.error(
+                            f"Batch translation error on route {route.route_label} "
+                            f"(API key {key_idx}, attempt {attempt + 1}/{attempts}): "
+                            f"{sanitized}"
+                        )
+                        if attempt + 1 < attempts and route.rate_limit_delay > 0:
+                            await asyncio.sleep(route.rate_limit_delay)
+                        continue
+
+                    content = _extract_response_content(response)
+                    if not content or not content.strip():
+                        last_error = f"Empty response received from route {route.route_label}"
+                        logger.error(
+                            f"Empty batch response on route {route.route_label} "
+                            f"(API key {key_idx}, attempt {attempt + 1}/{attempts})"
+                        )
+                        if attempt + 1 < attempts and route.rate_limit_delay > 0:
+                            await asyncio.sleep(route.rate_limit_delay)
+                        continue
+
+                    logger.translation_output(content, duration, route.route_label)
+                    return content, route.route_label, None, last_attempted_route
+
+            if not attempted_any_route:
+                break
+
+            if global_attempt < max_global_retries:
+                cooldown = routes[0].quota_cooldown
+                logger.info(
+                    f"All routes exhausted for task '{task_name}'. "
+                    f"Initiating global retry {global_attempt + 1}/{max_global_retries} "
+                    f"after {cooldown:.1f}s cooldown."
+                )
+                await asyncio.sleep(cooldown)
+
+        logger.critical(
+            f"All routes failed for batch task '{task_name}' after retries. "
+            f"Last error: {last_error}."
+        )
+        return (
+            None,
+            None,
+            last_error or "Batch translation failed",
+            last_attempted_route,
+        )
+
+    async def translate_batch(
+        self,
+        items: Sequence[BatchTranslationItem],
+        task_name: str = "translate",
+        *,
+        mode: str = "translate",
+        override_provider: str | None = None,
+        override_tier: str | None = None,
+        override_model: str | None = None,
+    ) -> BatchTranslationResult:
+        """Translate short non-story entries in one structured JSON call.
+
+        The response must contain every expected item id exactly once. Each item
+        is validated with the Stage 1/2 validators (auto-heal + hard/soft tiers).
+        Malformed/partial responses or any hard-invalid item fail the whole batch
+        so the caller can fall back to individual single-entry calls.
+        """
+        item_list = list(items)
+        if not item_list:
+            return BatchTranslationResult(
+                succeeded=False, error="No items supplied for batch translation."
+            )
+        item_ids = [str(item.item_id) for item in item_list]
+        if len(set(item_ids)) != len(item_ids):
+            return BatchTranslationResult(succeeded=False, error="Batch item ids must be unique.")
+
+        prompt = build_batch_translation_prompt(item_list, mode=mode)
+        batch_name = f"batch[{len(item_list)} items: {item_list[0].name}]"
+        content, route_label, request_error, last_route = await self._request_batch_content(
+            prompt,
+            task_name,
+            name=batch_name,
+            override_provider=override_provider,
+            override_tier=override_tier,
+            override_model=override_model,
+        )
+        if content is None:
+            return BatchTranslationResult(
+                succeeded=False,
+                error=request_error or "Batch translation failed",
+                route_used=route_label,
+                last_route=last_route,
+                validation_outcome="not_run",
+            )
+
+        try:
+            parsed = parse_batch_translation_response(content, item_ids)
+        except ValueError as exc:
+            logger.warning(
+                f"Batch response rejected for task '{task_name}' via "
+                f"{route_label}: {exc}. Falling back to single-entry calls."
+            )
+            return BatchTranslationResult(
+                succeeded=False,
+                error=f"Malformed or incomplete batch response: {exc}",
+                route_used=route_label,
+                last_route=last_route or route_label,
+                validation_outcome="not_run",
+            )
+
+        validation_cfg = self.config.validation
+        validation_enabled = bool(getattr(validation_cfg, "enabled", True))
+        results: dict[str, TranslationResult] = {}
+        for item in item_list:
+            candidate = parsed[str(item.item_id)]
+            if not validation_enabled:
+                translated = postprocess_text(candidate)
+                if not translated.strip():
+                    return BatchTranslationResult(
+                        succeeded=False,
+                        error=f"Batch item '{item.item_id}' produced an empty translation.",
+                        route_used=route_label,
+                        last_route=last_route or route_label,
+                        validation_outcome="disabled",
+                    )
+                results[str(item.item_id)] = TranslationResult(
+                    text=translated,
+                    succeeded=True,
+                    route_used=route_label,
+                    validation_outcome="disabled",
+                )
+                continue
+
+            val_result = validate_translation(
+                item.original_text,
+                candidate,
+                glossary_matches=item.glossary_matches,
+                validation_config=validation_cfg,
+            )
+            if not val_result.is_hard_valid:
+                summary = _validation_error_summary(val_result)
+                error_msg = (
+                    f"Batch item '{item.item_id}' ('{item.name}') failed hard validation: {summary}"
+                )
+                logger.warning(
+                    f"{error_msg} via {route_label}. Falling back to single-entry calls."
+                )
+                return BatchTranslationResult(
+                    succeeded=False,
+                    error=error_msg,
+                    route_used=route_label,
+                    last_route=last_route or route_label,
+                    validation_outcome="hard_failed",
+                )
+
+            translated = postprocess_text(val_result.healed_text)
+            if not translated.strip():
+                return BatchTranslationResult(
+                    succeeded=False,
+                    error=(
+                        f"Batch item '{item.item_id}' ('{item.name}') produced an empty "
+                        "postprocessed translation."
+                    ),
+                    route_used=route_label,
+                    last_route=last_route or route_label,
+                    validation_outcome="hard_failed",
+                )
+            results[str(item.item_id)] = TranslationResult(
+                text=translated,
+                succeeded=True,
+                route_used=route_label,
+                validation_warnings=list(val_result.warning_messages),
+                validation_result=val_result,
+                validation_retries=0,
+                validation_outcome="clean" if val_result.is_clean else "soft_accepted",
+            )
+
+        if not validation_enabled:
+            top_outcome = "disabled"
+        elif all(result.validation_outcome == "clean" for result in results.values()):
+            top_outcome = "clean"
+        else:
+            top_outcome = "soft_accepted"
+        return BatchTranslationResult(
+            succeeded=True,
+            items=results,
+            route_used=route_label,
+            last_route=last_route or route_label,
+            validation_outcome=top_outcome,
         )

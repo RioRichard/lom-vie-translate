@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Stage 5 (`M3.1`) through Stage 7 (`M3.3`) are complete; Stage 8 (`M3.4`) is next. Stages 8–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Stage 5 (`M3.1`) through Stage 8 (`M3.4`) are complete; Stage 9 (`M3.5`) is next. Stage 9 is **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -36,8 +36,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | **Done** | `5db50c1` | 124 collected (11 test modules) | Completed |
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | **Done** | `1580c58` | 131 collected (11 test modules) | Completed |
 | **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | **Done** | `5a8ad6c` | 137 collected (11 test modules) | Completed |
-| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | **Done** | `HEAD` | 141 collected (11 test modules) | Start **Stage 8 (`M3.4`)** |
-| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Ready (Depends on Stages 2 & 7) |
+| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | **Done** | `ae409e6` | 141 collected (11 test modules) | Completed |
+| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | **Done** | `HEAD` | 152 collected (11 test modules) | Start **Stage 9 (`M3.5`)** |
 | **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Ready (Depends on Stages 3, 4 & 7) |
 
 > **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
@@ -53,6 +53,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 6 handoff note:** `RunConfig` adds `checkpoint_file` (`None` -> `<output_dir>/state/checkpoint.json`), `checkpoint_interval >= 1` (`10`), and `resume` (`False`); CLI adds `--resume` and `--checkpoint-file` (rejected in `glossary` mode; explicit `--resume` cannot combine with `--retry-failed`). `src/file_processor.py` adds `CHECKPOINT_FILENAME`, `CHECKPOINT_VERSION = 1`, `load_checkpoint_state()`, and `CheckpointManager`, persisting atomic JSON with `Files.<file>.Completed`, `Entries.<index>.{Name, Original, Translated, Contextual}`, `Cache.Shared`, and per-file `Cache.Contextual` (`{Name}::{Original}`). Completed files/entries are skipped on resume without prompt prep or LLM calls; completed entries in partial files repopulate `translated_by_key` so later story lines keep live dialogue windows. Failed entries are never recorded/cached, failed files remain `Completed=false` and set `has_errors`, and checkpoints flush per file and per `checkpoint_interval` entries; `main_async` clears only on clean completion and retains on errors/failures. Missing/corrupt/version/mode-mismatched checkpoints warn and start fresh; existing checkpoints are ignored/overwritten without `--resume`. Suite is 137 collected tests (121 test functions across 11 modules); Stage 7 (`M3.3`) starts from a clean tree.
 >
 > **Stage 7 handoff note:** `src/config.py` adds `ROUTING_CATEGORIES = ("story", "ui")` plus `AppConfig.resolve_task_for_category(mode, category)` (optional `<mode>_<category>` task, falling back to `<mode>`) and `resolve_category_routes()`. `src/file_processor.py` adds `classify_entry_category()` (`Story/` prefix or prompt `story_context_header`/`script_id` -> `story`; all other entries -> `ui`) and `resolve_entry_task_name()`; `process_entry()` uses explicit `task_name` when supplied, otherwise resolves category tasks, and `process_json_file()`/`retry_failed_entries()` omit the fixed mode task so both paths route per entry while preserving cache isolation, script order, and dialogue windows. `src/main.py` resolves and validates CLI route overrides for the default task plus all active configured category tasks before logging and logs the category-to-task mapping; `config.toml.template` documents commented `translate_story`/`translate_ui`/`improve_story`/`improve_ui` examples. Suite is 141 collected tests (125 test functions across 11 modules); Stage 8 (`M3.4`) starts from a clean tree.
+>
+> **Stage 8 handoff note:** `src/config.py` adds `BatchingConfig` (`enabled=False`, `batch_size >= 2` default `4`, `max_entry_chars >= 1` default `80`, `eligible_categories=["ui"]`) and `AppConfig.batching`; config validation rejects unknown categories and always rejects `"story"`. `src/translator.py` adds `BatchTranslationItem`, `BatchTranslationResult`, `build_batch_translation_prompt()`, `parse_batch_translation_response()`, `_request_batch_content()`, and `TranslationEngine.translate_batch()` (one structured JSON call, strict per-id parsing accepting fenced list/dict/top-level list shapes, per-item `validate_translation()` + auto-heal + postprocess, soft warnings surfaced as `soft_accepted`, any malformed/partial/hard-invalid/empty item failing the whole batch). `src/file_processor.py` adds `_get_batching_config()`, `is_batch_eligible_entry()` (excludes story/`story_context_header`/`script_id`, non-`translate`/`improve` modes, disabled config, long/`SPECIAL_CHARS`/malformed entries, glossary/in-run pair/old-cache/checkpoint hits), `_make_batch_item()`, `_run_validated_batch()`, and `_record_batch_validation_warnings()`; both `process_json_file()` and `retry_failed_entries()` group eligible `unmapped_items` by resolved task in source order into chunks of `>= 2` (max `batch_size`) and fall back to individual `run_single_entry()`/`run_retry_entry()` calls for every item in a failed chunk via `asyncio.gather()`, preserving output order, shared-pair/checkpoint/`failed_entries.json` semantics, and validation stats. Story entries and mapped script groups are never batched; default `enabled=false` preserves existing single-entry behavior. Suite is 152 collected tests (136 test functions across 11 modules); Stage 9 (`M3.5`, `--dry-run` preview + proofreading diff export) starts from a clean tree.
 
 ---
 
@@ -220,7 +222,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 7 Complete; Stages 8–9 Planned)*
+### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 8 Complete; Stage 9 Planned)*
 
 #### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Done — `1580c58`)*
 
@@ -265,7 +267,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 7 (`M3.3`) — Category-Aware Task Routing *(Done — `HEAD`)*
+#### Stage 7 (`M3.3`) — Category-Aware Task Routing *(Done — `ae409e6`)*
 
 **Goal:** Allow distinct task profiles for story dialogue versus UI/LegendInfo/short labels, falling back seamlessly to existing `translate`/`improve` tasks when unconfigured.
 
@@ -286,7 +288,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings *(Planned)*
+#### Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings *(Done — `HEAD`)*
 
 **Goal:** Reduce API overhead and improve throughput for short UI/item/skill labels by batching them into structured multi-item prompts with automatic single-entry fallback.
 
@@ -294,16 +296,16 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 **Target files:** `src/file_processor.py`, `src/translator.py`, `src/config.py`, `config.toml.template`, `tests/`; docs (`docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
 
 **Implementation checklist:**
-- [ ] Add configurable batching (enable/size/category eligibility) for short non-story entries; build structured JSON-output prompts that preserve entry keys/order.
-- [ ] Validate every batched item using Stage 1/2 validators; if the batch response is malformed, partial, or hard-invalid, fall back to individual single-entry calls without losing order or poisoning caches.
-- [ ] Keep story entries out of batching (preserve dialogue window/context and `{Name}::{Original}` caching).
+- [x] Add configurable batching (enable/size/category eligibility) for short non-story entries; build structured JSON-output prompts that preserve entry keys/order.
+- [x] Validate every batched item using Stage 1/2 validators; if the batch response is malformed, partial, or hard-invalid, fall back to individual single-entry calls without losing order or poisoning caches.
+- [x] Keep story entries out of batching (preserve dialogue window/context and `{Name}::{Original}` caching).
 
 **Acceptance tests & checks:**
-- [ ] Mocked batch response test proves fewer LLM calls, correct order restored, and per-item validation passes.
-- [ ] Malformed/partial batch response triggers single-entry fallback with identical final output.
-- [ ] Existing story/cache/validation tests remain green; docs updated.
+- [x] Mocked batch response test proves fewer LLM calls, correct order restored, and per-item validation passes.
+- [x] Malformed/partial batch response triggers single-entry fallback with identical final output.
+- [x] Existing story/cache/validation tests remain green; docs updated.
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** `BatchingConfig` (`[batching]`: `enabled=False`, `batch_size>=2` default 4, `max_entry_chars>=1` default 80, `eligible_categories=["ui"]` rejecting `"story"`) lives in `src/config.py`; batch prompt/parser/engine validation live in `src/translator.py` (`BatchTranslationItem`, `BatchTranslationResult`, `build_batch_translation_prompt()`, `parse_batch_translation_response()`, `TranslationEngine.translate_batch()`); eligibility/grouping/fallback live in `src/file_processor.py` (`is_batch_eligible_entry()`, `_make_batch_item()`, `_run_validated_batch()`, batch chunks in both `process_json_file()` and `retry_failed_entries()`). Batch chunks require `>=2` entries and group by resolved category task; any batch failure falls back to individual calls for the entire chunk, so output order, shared/contextual caches, checkpoint records, failure reports, and validation stats stay identical to single-entry execution. Suite is 152 collected tests (136 test functions across 11 modules); Stage 9 (`M3.5`) starts from a clean tree.
 
 ---
 

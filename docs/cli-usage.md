@@ -173,6 +173,10 @@ Refines existing raw translations in `--raw-dir` against Chinese originals in `-
 
 Missing category task profiles fall back per category to the default task, so existing `config.toml` files behave unchanged. `--provider` / `--tier` / `--model` overrides are validated against every active configured category task before `logs/` is created and applied to whichever task each entry resolves to. Story entries keep script ordering, live dialogue windows, and `{Name}::{Original}` cache isolation. `glossary` mode does not use category routing.
 
+### Opt-In Multi-Entry Batching (`[batching]`)
+
+`translate` and `improve` runs support opt-in batching of short non-story strings via `[batching]` in `config.toml` (`enabled = false` by default, `batch_size = 4`, `max_entry_chars = 80`, `eligible_categories = ["ui"]`). Story entries, long/`SPECIAL_CHARS` strings, entries already answered by glossary/pairs/old-cache/checkpoint, and chunks smaller than 2 entries always use the single-entry path. Eligible entries are grouped by resolved category task and sent in one strict-JSON multi-item call (normal runs and `--retry-failed`); every item is validated, and any malformed/partial/hard-invalid response automatically falls back to individual calls for every item in that chunk without changing output order or caching failures. See [Configuration Guide](./configuration.md#5-batching-batchingconfig) for the full schema and semantics.
+
 ### Failed-Entries Report & `--retry-failed`
 
 Any `translate` or `improve` run that leaves failed entries atomically writes `<output_dir>/failed_entries.json`:

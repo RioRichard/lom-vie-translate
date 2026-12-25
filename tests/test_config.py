@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from src.config import (
     AppConfig,
+    BatchingConfig,
     ModelConfig,
     ProviderConfig,
     RouteRef,
@@ -409,3 +410,39 @@ def test_category_task_routing_resolution_fallback_overrides_and_validation() ->
     }
     with pytest.raises(ValueError, match="unknown provider"):
         AppConfig.model_validate(invalid)
+
+
+def test_batching_config_defaults_template_and_constraints() -> None:
+    template_cfg = load_config(TEMPLATE_CONFIG, load_env=False)
+    assert template_cfg.batching == BatchingConfig()
+    assert template_cfg.batching.enabled is False
+    assert template_cfg.batching.batch_size == 4
+    assert template_cfg.batching.max_entry_chars == 80
+    assert template_cfg.batching.eligible_categories == ["ui"]
+
+    minimal = AppConfig.model_validate(_minimal_app_config_data())
+    assert minimal.batching == BatchingConfig()
+
+    custom = BatchingConfig(
+        enabled=True,
+        batch_size=3,
+        max_entry_chars=40,
+        eligible_categories=["ui"],
+    )
+    assert custom.enabled is True
+    assert custom.batch_size == 3
+
+    invalid_cases: list[dict[str, object]] = [
+        {"batch_size": 1},
+        {"max_entry_chars": 0},
+        {"eligible_categories": ["story"]},
+        {"eligible_categories": ["ui", "story"]},
+        {"eligible_categories": ["dialog"]},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ValidationError):
+            BatchingConfig(**kwargs)
+    with pytest.raises(ValidationError, match="story entries must never be batched"):
+        BatchingConfig(eligible_categories=["story"])
+    with pytest.raises(ValidationError, match="Unknown batching category"):
+        BatchingConfig(eligible_categories=["dialog"])

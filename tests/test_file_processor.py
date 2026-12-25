@@ -8,6 +8,7 @@ import pytest
 
 from src.config import (
     AppConfig,
+    BatchingConfig,
     ModelConfig,
     ProviderConfig,
     RouteRef,
@@ -22,6 +23,7 @@ from src.file_processor import (
     CheckpointManager,
     _process_and_store_results,
     classify_entry_category,
+    is_batch_eligible_entry,
     load_checkpoint_state,
     load_failed_entries_report,
     process_entry,
@@ -39,6 +41,7 @@ def _make_local_engine(
     *,
     max_retries: int = 2,
     validation: ValidationConfig | None = None,
+    batching: BatchingConfig | None = None,
 ) -> TranslationEngine:
     cfg = AppConfig(
         providers={
@@ -71,6 +74,7 @@ def _make_local_engine(
             ),
         },
         validation=validation if validation is not None else ValidationConfig(),
+        batching=batching if batching is not None else BatchingConfig(),
     )
     return TranslationEngine(cfg)
 
@@ -2379,3 +2383,665 @@ max_global_retries = 0
             ]
         )
     assert not (cwd / "logs").exists()
+
+
+_BATCH_MARKER = "Dữ liệu đầu vào (JSON):\n"
+_BATCH_SUFFIX = "\n\nTrả về JSON kết quả:"
+
+
+def _extract_batch_payload(prompt: str) -> list[dict] | None:
+    if _BATCH_MARKER not in prompt:
+        return None
+    raw_payload = prompt.split(_BATCH_MARKER, 1)[1].split(_BATCH_SUFFIX, 1)[0]
+    payload = json.loads(raw_payload)
+    return list(payload["items"])
+
+
+async def test_batch_eligibility_excludes_story_long_cached_glossary_and_resumed(
+    tmp_path: Path,
+) -> None:
+    disabled = BatchingConfig(enabled=False)
+    enabled = BatchingConfig(enabled=True, batch_size=2, max_entry_chars=10)
+    entry = {"Name": "UI/Confirm", "Text": "确认"}
+    prompt = {"original_text": "确认", "glossary_matches": []}
+
+    assert is_batch_eligible_entry(entry, prompt, mode="translate", batching_config=enabled)
+    assert is_batch_eligible_entry(entry, prompt, mode="improve", batching_config=enabled)
+    assert not is_batch_eligible_entry(entry, prompt, mode="glossary", batching_config=enabled)
+    assert not is_batch_eligible_entry(entry, prompt, mode="translate", batching_config=disabled)
+
+    # Story names, story prompt context, and script IDs never batch.
+    assert not is_batch_eligible_entry(
+        {"Name": "Story/S1_L1", "Text": "确认"},
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+    )
+    assert not is_batch_eligible_entry(
+        entry,
+        {"original_text": "确认", "story_context_header": "Cảnh: S1"},
+        mode="translate",
+        batching_config=enabled,
+    )
+    assert not is_batch_eligible_entry(
+        entry,
+        {"original_text": "确认", "script_id": "S1"},
+        mode="translate",
+        batching_config=enabled,
+    )
+
+    # Long strings, special characters, malformed entries/prompts are excluded.
+    assert not is_batch_eligible_entry(
+        {"Name": "UI/Long", "Text": "这是一个超过十个字符长度的界面提示文本"},
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+    )
+    assert not is_batch_eligible_entry(
+        {"Name": "UI/Special", "Text": "……。"},
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+    )
+    assert not is_batch_eligible_entry(
+        {"Name": "UI/MissingText"}, prompt, mode="translate", batching_config=enabled
+    )
+    assert not is_batch_eligible_entry(
+        entry, "not-a-dict", mode="translate", batching_config=enabled
+    )
+
+    # Entries already answered by glossary/caches need no batch LLM slot.
+    assert not is_batch_eligible_entry(
+        entry,
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+        glossary_text={"确认": "Xác nhận"},
+    )
+    assert not is_batch_eligible_entry(
+        entry,
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+        translation_pairs={"确认": "Xác nhận"},
+    )
+    assert not is_batch_eligible_entry(
+        entry,
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+        translation_cache={"确认": "Xác nhận"},
+    )
+
+    checkpoint = CheckpointManager(tmp_path / "checkpoint.json", mode="translate")
+    checkpoint.ensure_file("sample.json")
+    assert is_batch_eligible_entry(
+        entry,
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+        checkpoint=checkpoint,
+        file_name="sample.json",
+        entry_index=0,
+    )
+    await checkpoint.record_entry_completion(
+        file_name="sample.json",
+        index=0,
+        name="UI/Confirm",
+        original="确认",
+        translated="Xác nhận",
+        contextual=False,
+        cache_translation=True,
+    )
+    assert not is_batch_eligible_entry(
+        entry,
+        prompt,
+        mode="translate",
+        batching_config=enabled,
+        checkpoint=checkpoint,
+        file_name="sample.json",
+        entry_index=0,
+    )
+
+
+async def test_process_json_file_batches_short_ui_entries_in_one_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    entries = [
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+        {"Name": "UI/Setting", "Text": "设置"},
+        {"Name": "UI/Back", "Text": "返回"},
+    ]
+    translations = {
+        "0": "Xác nhận",
+        "1": "Hủy bỏ",
+        "2": "Cài đặt",
+        "3": "Quay lại",
+    }
+    calls: list[str] = []
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        calls.append(prompt)
+        payload = _extract_batch_payload(prompt)
+        if payload is None:
+            raise AssertionError(f"Unexpected single-entry LLM call: {prompt}")
+        assert [item["id"] for item in payload] == ["0", "1", "2", "3"]
+        assert [item["name"] for item in payload] == [
+            "UI/Confirm",
+            "UI/Cancel",
+            "UI/Setting",
+            "UI/Back",
+        ]
+        # Return out of order to prove ids restore original order.
+        ordered_ids = ["2", "0", "3", "1"]
+        return _make_response(
+            json.dumps(
+                {
+                    "translations": [
+                        {"id": item_id, "text": translations[item_id]} for item_id in ordered_ids
+                    ]
+                },
+                ensure_ascii=False,
+            )
+        )
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    source_file = tmp_path / "batch.json"
+    file_content = json.dumps(
+        {"Language": "ChineseSimplified", "entries": entries}, ensure_ascii=False
+    )
+    source_file.write_text(file_content, encoding="utf-8")
+    output_dir = tmp_path / "out"
+    all_data_dict: list[dict] = []
+    translation_pairs: dict[str, str] = {}
+    run_stats = {"failed": 0, "validation_warnings": 0}
+    checkpoint = CheckpointManager(tmp_path / "checkpoint.json", mode="translate")
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=4),
+    )
+
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=all_data_dict,
+        translation_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        run_stats=run_stats,
+        max_concurrent=4,
+        checkpoint=checkpoint,
+    )
+
+    assert mock_completion.await_count == 1
+    assert len(calls) == 1
+    output = json.loads((output_dir / "batch.json").read_text(encoding="utf-8"))
+    assert output["entries"] == [
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "UI/Cancel", "Text": "Hủy bỏ"},
+        {"Name": "UI/Setting", "Text": "Cài đặt"},
+        {"Name": "UI/Back", "Text": "Quay lại"},
+    ]
+    assert translation_pairs == {
+        "确认": "Xác nhận",
+        "取消": "Hủy bỏ",
+        "设置": "Cài đặt",
+        "返回": "Quay lại",
+    }
+    assert [item["Name"] for item in all_data_dict] == [
+        "UI/Confirm",
+        "UI/Cancel",
+        "UI/Setting",
+        "UI/Back",
+    ]
+    assert run_stats["failed"] == 0
+    assert (
+        checkpoint.get_completed_entry("batch.json", 1, "UI/Cancel", "取消")["Translated"]
+        == "Hủy bỏ"
+    )
+    persisted = load_checkpoint_state(tmp_path / "checkpoint.json", mode="translate")
+    assert persisted["Files"]["batch.json"]["Completed"] is True
+    assert len(persisted["Files"]["batch.json"]["Entries"]) == 4
+
+
+async def test_process_json_file_keeps_story_entries_out_of_batches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    entries = [
+        {"Name": "Story/S1_L1", "Text": "师兄请留步"},
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "Story/S1_L2", "Text": "师弟保重"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+        {"Name": "UI/Back", "Text": "返回"},
+    ]
+    ui_translations = {"1": "Xác nhận", "3": "Hủy bỏ", "4": "Quay lại"}
+    story_translations = {
+        "师兄请留步": "Sư huynh xin dừng bước",
+        "师弟保重": "Sư đệ bảo trọng",
+    }
+    batch_calls: list[str] = []
+    single_prompts: list[str] = []
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        payload = _extract_batch_payload(prompt)
+        if payload is not None:
+            batch_calls.append(prompt)
+            assert [item["id"] for item in payload] == ["1", "3", "4"]
+            assert "Story/" not in json.dumps(payload, ensure_ascii=False)
+            assert "师兄请留步" not in prompt
+            assert "师弟保重" not in prompt
+            return _make_response(
+                json.dumps(
+                    {
+                        "translations": [
+                            {"id": item["id"], "text": ui_translations[item["id"]]}
+                            for item in payload
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        single_prompts.append(prompt)
+        for original, translated in story_translations.items():
+            if original in prompt:
+                return _make_response(translated)
+        raise AssertionError(f"Unexpected single-entry call: {prompt}")
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    source_file = tmp_path / "mixed.json"
+    file_content = json.dumps(
+        {"Language": "ChineseSimplified", "entries": entries}, ensure_ascii=False
+    )
+    source_file.write_text(file_content, encoding="utf-8")
+    output_dir = tmp_path / "out"
+    translation_pairs: dict[str, str] = {}
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=4),
+    )
+
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        max_concurrent=4,
+    )
+
+    assert len(batch_calls) == 1
+    assert len(single_prompts) == 2
+    assert mock_completion.await_count == 3
+    output = json.loads((output_dir / "mixed.json").read_text(encoding="utf-8"))
+    assert output["entries"] == [
+        {"Name": "Story/S1_L1", "Text": "Sư huynh xin dừng bước"},
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "Story/S1_L2", "Text": "Sư đệ bảo trọng"},
+        {"Name": "UI/Cancel", "Text": "Hủy bỏ"},
+        {"Name": "UI/Back", "Text": "Quay lại"},
+    ]
+    assert translation_pairs["确认"] == "Xác nhận"
+    assert translation_pairs["取消"] == "Hủy bỏ"
+    assert translation_pairs["返回"] == "Quay lại"
+
+
+async def test_process_json_file_partial_batch_response_falls_back_to_single_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    entries = [
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+    ]
+    single_translations = {"确认": "Xác nhận", "取消": "Hủy bỏ"}
+    batch_calls = 0
+    single_prompts: list[str] = []
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        nonlocal batch_calls
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        if _extract_batch_payload(prompt) is not None:
+            batch_calls += 1
+            # Partial response: id "1" is omitted and must trigger fallback.
+            return _make_response(
+                json.dumps(
+                    {"translations": [{"id": "0", "text": "Xác nhận"}]},
+                    ensure_ascii=False,
+                )
+            )
+        single_prompts.append(prompt)
+        for original, translated in single_translations.items():
+            if original in prompt:
+                return _make_response(translated)
+        raise AssertionError(f"Unexpected single-entry call: {prompt}")
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    source_file = tmp_path / "partial.json"
+    file_content = json.dumps(
+        {"Language": "ChineseSimplified", "entries": entries}, ensure_ascii=False
+    )
+    source_file.write_text(file_content, encoding="utf-8")
+    output_dir = tmp_path / "out"
+    translation_pairs: dict[str, str] = {}
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=2),
+    )
+
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        max_concurrent=2,
+    )
+
+    assert batch_calls == 1
+    assert len(single_prompts) == 2
+    assert mock_completion.await_count == 3
+    output = json.loads((output_dir / "partial.json").read_text(encoding="utf-8"))
+    assert output["entries"] == [
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "UI/Cancel", "Text": "Hủy bỏ"},
+    ]
+    assert translation_pairs == {"确认": "Xác nhận", "取消": "Hủy bỏ"}
+
+
+async def test_process_json_file_hard_invalid_batch_item_falls_back_without_poisoning_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    entries = [
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "UI/Setting", "Text": "设置{{0:N0}}"},
+    ]
+    bad_batch_translation = "Cài đặt"
+    single_translations = {"确认": "Xác nhận", "设置{{0:N0}}": "Cài đặt {{0:N0}}"}
+    batch_calls = 0
+    single_prompts: list[str] = []
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        nonlocal batch_calls
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        if _extract_batch_payload(prompt) is not None:
+            batch_calls += 1
+            return _make_response(
+                json.dumps(
+                    {
+                        "translations": [
+                            {"id": "0", "text": "Xác nhận"},
+                            {"id": "1", "text": bad_batch_translation},
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        single_prompts.append(prompt)
+        for original, translated in single_translations.items():
+            if original in prompt:
+                return _make_response(translated)
+        raise AssertionError(f"Unexpected single-entry call: {prompt}")
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    source_file = tmp_path / "hard_invalid.json"
+    file_content = json.dumps(
+        {"Language": "ChineseSimplified", "entries": entries}, ensure_ascii=False
+    )
+    source_file.write_text(file_content, encoding="utf-8")
+    output_dir = tmp_path / "out"
+    translation_pairs: dict[str, str] = {}
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=2),
+    )
+
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        max_concurrent=2,
+    )
+
+    assert batch_calls == 1
+    assert len(single_prompts) == 2
+    assert mock_completion.await_count == 3
+    output = json.loads((output_dir / "hard_invalid.json").read_text(encoding="utf-8"))
+    assert output["entries"] == [
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "UI/Setting", "Text": "Cài đặt {{0:N0}}"},
+    ]
+    assert translation_pairs == {
+        "确认": "Xác nhận",
+        "设置{{0:N0}}": "Cài đặt {{0:N0}}",
+    }
+    assert bad_batch_translation not in translation_pairs.values()
+
+
+async def test_process_json_file_batch_fallback_failure_is_not_cached_and_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    entries = [
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+    ]
+    batch_calls = 0
+    single_prompts: list[str] = []
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        nonlocal batch_calls
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        if _extract_batch_payload(prompt) is not None:
+            batch_calls += 1
+            return _make_response("not valid json")
+        single_prompts.append(prompt)
+        if "确认" in prompt:
+            return _make_response("Xác nhận")
+        if "取消" in prompt:
+            return _make_response("")
+        raise AssertionError(f"Unexpected single-entry call: {prompt}")
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    source_file = tmp_path / "fallback_fail.json"
+    file_content = json.dumps(
+        {"Language": "ChineseSimplified", "entries": entries}, ensure_ascii=False
+    )
+    source_file.write_text(file_content, encoding="utf-8")
+    output_dir = tmp_path / "out"
+    translation_pairs: dict[str, str] = {}
+    failed_entries: list[dict] = []
+    checkpoint = CheckpointManager(tmp_path / "checkpoint.json", mode="translate")
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=2),
+    )
+
+    await process_json_file(
+        file_path=source_file,
+        file_content=file_content,
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs=translation_pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        max_concurrent=2,
+        failed_entries=failed_entries,
+        checkpoint=checkpoint,
+    )
+
+    assert batch_calls == 1
+    assert len(single_prompts) == 2
+    assert mock_completion.await_count == 3
+    output = json.loads((output_dir / "fallback_fail.json").read_text(encoding="utf-8"))
+    assert output["entries"] == [
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+    ]
+    assert translation_pairs == {"确认": "Xác nhận"}
+    assert len(failed_entries) == 1
+    failed = failed_entries[0]
+    assert failed["File"] == "fallback_fail.json"
+    assert failed["Index"] == 1
+    assert failed["Name"] == "UI/Cancel"
+    assert failed["Original"] == "取消"
+    assert failed["Mode"] == "translate"
+    assert failed["Task"] == "translate"
+    assert failed["ValidationOutcome"] == "hard_failed"
+    assert "Empty response" in failed["Error"]
+    assert checkpoint.get_completed_entry("fallback_fail.json", 0, "UI/Confirm", "确认")
+    assert checkpoint.get_completed_entry("fallback_fail.json", 1, "UI/Cancel", "取消") is None
+    persisted = load_checkpoint_state(tmp_path / "checkpoint.json", mode="translate")
+    assert persisted["Files"]["fallback_fail.json"]["Completed"] is False
+    assert list(persisted["Files"]["fallback_fail.json"]["Entries"]) == ["0"]
+
+
+async def test_retry_failed_entries_batches_short_ui_entries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out" / "json"
+    input_dir.mkdir()
+    output_dir.mkdir(parents=True)
+    input_entries = [
+        {"Name": "UI/Confirm", "Text": "确认"},
+        {"Name": "UI/Cancel", "Text": "取消"},
+        {"Name": "UI/Keep", "Text": "保留"},
+    ]
+    input_data = {"Language": "ChineseSimplified", "entries": input_entries}
+    (input_dir / "sample.json").write_text(
+        json.dumps(input_data, ensure_ascii=False), encoding="utf-8"
+    )
+    output_path = output_dir / "sample.json"
+    output_path.write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": [
+                    {"Name": "UI/Confirm", "Text": "cũ"},
+                    {"Name": "UI/Cancel", "Text": "cũ"},
+                    {"Name": "UI/Keep", "Text": "Giữ nguyên"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    failed_records = [
+        {
+            "File": "sample.json",
+            "Index": 0,
+            "Name": "UI/Confirm",
+            "Original": "确认",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "old",
+            "Error": "old",
+            "ValidationOutcome": "not_run",
+            "ValidationRetries": 0,
+            "ValidationWarnings": [],
+        },
+        {
+            "File": "sample.json",
+            "Index": 1,
+            "Name": "UI/Cancel",
+            "Original": "取消",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "old",
+            "Error": "old",
+            "ValidationOutcome": "not_run",
+            "ValidationRetries": 0,
+            "ValidationWarnings": [],
+        },
+    ]
+    translations = {"0": "Xác nhận", "1": "Hủy bỏ"}
+
+    async def fake_acompletion(**kwargs: object) -> SimpleNamespace:
+        prompt = str(kwargs["messages"][0]["content"])  # type: ignore[index]
+        payload = _extract_batch_payload(prompt)
+        if payload is None:
+            raise AssertionError(f"Unexpected single-entry retry call: {prompt}")
+        assert [item["id"] for item in payload] == ["0", "1"]
+        return _make_response(
+            json.dumps(
+                {
+                    "translations": [
+                        {"id": "1", "text": translations["1"]},
+                        {"id": "0", "text": translations["0"]},
+                    ]
+                },
+                ensure_ascii=False,
+            )
+        )
+
+    mock_completion = AsyncMock(side_effect=fake_acompletion)
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+    engine = _make_local_engine(
+        max_retries=1,
+        batching=BatchingConfig(enabled=True, batch_size=4),
+    )
+    details: list[dict] = []
+    run_stats = {"failed": 0, "validation_warnings": 0}
+
+    still_failed, recovered_pairs = await retry_failed_entries(
+        failed_records=failed_records,
+        input_dir=input_dir,
+        json_output_dir=output_dir,
+        engine=engine,
+        mode="translate",
+        all_data_dict=details,
+        run_stats=run_stats,
+        max_concurrent=2,
+    )
+
+    assert mock_completion.await_count == 1
+    assert still_failed == []
+    assert recovered_pairs == [("确认", "Xác nhận"), ("取消", "Hủy bỏ")]
+    assert run_stats["failed"] == 0
+    updated_output = json.loads(output_path.read_text(encoding="utf-8"))
+    assert updated_output["entries"] == [
+        {"Name": "UI/Confirm", "Text": "Xác nhận"},
+        {"Name": "UI/Cancel", "Text": "Hủy bỏ"},
+        {"Name": "UI/Keep", "Text": "Giữ nguyên"},
+    ]
+    assert details == [
+        {"Name": "UI/Confirm", "Original": "确认", "Raw": None, "Translated": "Xác nhận"},
+        {"Name": "UI/Cancel", "Original": "取消", "Raw": None, "Translated": "Hủy bỏ"},
+    ]

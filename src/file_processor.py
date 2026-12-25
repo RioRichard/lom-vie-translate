@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from tqdm.asyncio import tqdm as async_tqdm
 
+from src.config import BatchingConfig
 from src.logger import logger
 from src.prompt_preparer import prepare_prompt_data
 from src.utils import (
@@ -356,6 +357,182 @@ def resolve_entry_task_name(
         if isinstance(resolved, str) and resolved:
             return resolved
     return mode
+
+
+def _get_batching_config(engine: Any) -> Any | None:
+    """Return an enabled batching config, ignoring MagicMock/fake attributes."""
+    config_obj = getattr(engine, "config", None)
+    batching_cfg = getattr(config_obj, "batching", None)
+    if batching_cfg is None:
+        return None
+    if isinstance(batching_cfg, BatchingConfig):
+        return batching_cfg if batching_cfg.enabled else None
+    enabled = getattr(batching_cfg, "enabled", None)
+    if isinstance(enabled, bool) and enabled:
+        return batching_cfg
+    return None
+
+
+def is_batch_eligible_entry(
+    entry: Any,
+    prompt_data: Any,
+    *,
+    mode: str,
+    batching_config: Any,
+    glossary_text: dict[str, str] | None = None,
+    translation_pairs: dict[str, str] | None = None,
+    translation_cache: dict[str, str] | None = None,
+    checkpoint: CheckpointManager | None = None,
+    file_name: str | None = None,
+    entry_index: int | None = None,
+) -> bool:
+    """Check whether an entry can join a short non-story batch LLM call.
+
+    Story entries (``Story/`` names, flowchart dialogue with story context or
+    script ID) are always excluded so dialogue windows/contextual caching stay
+    untouched. Entries already resolvable by glossary/cache/checkpoint are also
+    excluded because they require no LLM call.
+    """
+    if mode not in ("translate", "improve"):
+        return False
+    if not bool(getattr(batching_config, "enabled", False)):
+        return False
+    if not isinstance(entry, dict) or "Name" not in entry or "Text" not in entry:
+        return False
+    if not isinstance(prompt_data, dict):
+        return False
+    if prompt_data.get("story_context_header") or prompt_data.get("script_id"):
+        return False
+
+    category = classify_entry_category(entry, prompt_data)
+    if category == "story":
+        return False
+    eligible_categories = getattr(batching_config, "eligible_categories", None) or []
+    if category not in eligible_categories:
+        return False
+
+    name = str(entry.get("Name") or "")
+    original_text = (entry.get("Text") or "").strip()
+    if not name or not original_text or original_text in SPECIAL_CHARS:
+        return False
+
+    max_entry_chars = int(getattr(batching_config, "max_entry_chars", 0) or 0)
+    if max_entry_chars <= 0 or len(original_text) > max_entry_chars:
+        return False
+
+    if glossary_text and glossary_text.get(original_text):
+        return False
+    if translation_pairs is not None and original_text in translation_pairs:
+        return False
+    if translation_cache and translation_cache.get(original_text):
+        return False
+    if (
+        checkpoint is not None
+        and file_name is not None
+        and entry_index is not None
+        and checkpoint.get_completed_entry(file_name, entry_index, name, original_text) is not None
+    ):
+        return False
+    return True
+
+
+def _make_batch_item(
+    entry_index: int,
+    entry: dict[str, Any],
+    prompt_data: dict[str, Any],
+) -> Any:
+    """Build a ``BatchTranslationItem`` payload from an entry and prepared prompt."""
+    from src.translator import BatchTranslationItem
+
+    raw_original = (entry.get("Text") or "").strip()
+    marker_original = prompt_data.get("original_text")
+    if not isinstance(marker_original, str) or not marker_original:
+        marker_original = preprocess_text(raw_original)
+    raw_translation = prompt_data.get("raw_translation")
+    glossary_matches = prompt_data.get("glossary_matches")
+    return BatchTranslationItem(
+        item_id=str(entry_index),
+        name=str(entry.get("Name") or entry.get("key") or ""),
+        original_text=marker_original,
+        raw_translation=raw_translation
+        if isinstance(raw_translation, str) and raw_translation
+        else None,
+        glossary_matches=list(glossary_matches)
+        if isinstance(glossary_matches, (list, tuple))
+        else [],
+    )
+
+
+async def _run_validated_batch(
+    engine: Any,
+    batch_items: list[Any],
+    entry_indices: list[int],
+    task_name: str,
+    *,
+    mode: str,
+    override_provider: str | None,
+    override_tier: str | None,
+    override_model: str | None,
+    semaphore: asyncio.Semaphore,
+) -> tuple[dict[int, Any] | None, float, str | None]:
+    """Call ``engine.translate_batch`` and require a complete valid result per entry."""
+    batch_start = time.time()
+    batch_result: Any = None
+    translate_batch = getattr(engine, "translate_batch", None)
+    try:
+        if callable(translate_batch):
+            async with semaphore:
+                batch_result = await translate_batch(
+                    batch_items,
+                    task_name,
+                    mode=mode,
+                    override_provider=override_provider,
+                    override_tier=override_tier,
+                    override_model=override_model,
+                )
+    except Exception as exc:
+        return None, time.time() - batch_start, f"Batch translation call failed: {exc}"
+    duration = time.time() - batch_start
+    if batch_result is None:
+        return None, duration, "Batch engine returned no result."
+
+    batch_ok = bool(getattr(batch_result, "succeeded", False)) and isinstance(
+        getattr(batch_result, "items", None), dict
+    )
+    item_results: dict[int, Any] = {}
+    if batch_ok:
+        for idx in entry_indices:
+            item_result = batch_result.items.get(str(idx))
+            if (
+                item_result is None
+                or not bool(getattr(item_result, "succeeded", True))
+                or not str(getattr(item_result, "text", "") or "").strip()
+            ):
+                batch_ok = False
+                break
+            item_results[idx] = item_result
+    if not batch_ok:
+        error = getattr(batch_result, "error", None) or "Batch translation returned invalid items."
+        return None, duration, str(error)
+    return item_results, duration, None
+
+
+def _record_batch_validation_warnings(
+    run_stats: dict[str, int] | None,
+    entry_name: str,
+    item_result: Any,
+) -> None:
+    """Count/log per-item validation warnings accepted from a batch response."""
+    validation_warnings = list(getattr(item_result, "validation_warnings", []) or [])
+    validation_outcome = str(getattr(item_result, "validation_outcome", "not_run") or "not_run")
+    if validation_warnings or validation_outcome == "soft_accepted":
+        if run_stats is not None:
+            run_stats["validation_warnings"] = run_stats.get("validation_warnings", 0) + 1
+        for warning in validation_warnings:
+            logger.warning(
+                f"Accepted batched translation with validation warning for "
+                f"'{entry_name}': {warning}"
+            )
 
 
 def _order_script_items(
@@ -833,6 +1010,40 @@ async def process_json_file(
 
         translations: list[dict[str, Any] | None] = [None] * len(tasks)
 
+        batch_cfg = _get_batching_config(engine)
+        single_unmapped_items: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+        batch_chunks: list[tuple[str, list[tuple[int, dict[str, Any], dict[str, Any]]]]] = []
+        if batch_cfg is not None:
+            eligible_by_task: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = {}
+            for item in unmapped_items:
+                idx, entry, prompt = item
+                if not is_batch_eligible_entry(
+                    entry,
+                    prompt,
+                    mode=mode,
+                    batching_config=batch_cfg,
+                    glossary_text=glossary_text,
+                    translation_pairs=translation_pairs,
+                    translation_cache=translation_cache,
+                    checkpoint=checkpoint,
+                    file_name=file_name,
+                    entry_index=idx,
+                ):
+                    single_unmapped_items.append(item)
+                    continue
+                task_name = resolve_entry_task_name(engine, mode, entry, prompt)
+                eligible_by_task.setdefault(task_name, []).append(item)
+            max_batch_size = max(int(getattr(batch_cfg, "batch_size", 2) or 2), 2)
+            for task_name, items in eligible_by_task.items():
+                for start in range(0, len(items), max_batch_size):
+                    chunk = items[start : start + max_batch_size]
+                    if len(chunk) < 2:
+                        single_unmapped_items.extend(chunk)
+                    else:
+                        batch_chunks.append((task_name, chunk))
+        else:
+            single_unmapped_items = list(unmapped_items)
+
         async def run_single_entry(
             idx: int, entry: dict[str, Any], prompt: dict[str, Any]
         ) -> dict[str, Any]:
@@ -895,6 +1106,70 @@ async def process_json_file(
                     )
                 return result
 
+        async def run_batch_chunk(
+            task_name: str,
+            chunk: list[tuple[int, dict[str, Any], dict[str, Any]]],
+        ) -> None:
+            batch_items = [_make_batch_item(idx, entry, prompt) for idx, entry, prompt in chunk]
+            entry_indices = [idx for idx, _, _ in chunk]
+            item_results, batch_duration, batch_error = await _run_validated_batch(
+                engine,
+                batch_items,
+                entry_indices,
+                task_name,
+                mode=mode,
+                override_provider=override_provider,
+                override_tier=override_tier,
+                override_model=override_model,
+                semaphore=semaphore,
+            )
+
+            if item_results is None:
+                logger.warning(
+                    f"Batch translation failed for {file_name} ({batch_error}); "
+                    f"falling back to {len(chunk)} individual entry calls."
+                )
+                await asyncio.gather(
+                    *(run_single_entry(idx, entry, prompt) for idx, entry, prompt in chunk)
+                )
+                return
+
+            for idx, entry, prompt in chunk:
+                item_result = item_results[idx]
+                entry_name = _entry_name(entry)
+                original_text = _entry_text(entry)
+                translated_text = str(item_result.text or "")
+                _record_batch_validation_warnings(run_stats, entry_name, item_result)
+
+                newly_cached = False
+                if translation_pairs is not None and original_text not in translation_pairs:
+                    translation_pairs[original_text] = translated_text
+                    newly_cached = True
+                result = {"Name": entry_name, "Text": translated_text}
+                translations[idx] = result
+                pbar.update(1)
+                logger.translation_detail(
+                    name=entry_name,
+                    original=original_text,
+                    translated=translated_text,
+                    duration=batch_duration,
+                    raw_translation=prompt.get("raw_translation")
+                    if isinstance(prompt, dict)
+                    else None,
+                    mode=mode,
+                )
+                has_identity = "Name" in entry and "Text" in entry
+                if checkpoint is not None and has_identity:
+                    await checkpoint.record_entry_completion(
+                        file_name=file_name,
+                        index=idx,
+                        name=entry_name,
+                        original=original_text,
+                        translated=translated_text,
+                        contextual=False,
+                        cache_translation=newly_cached,
+                    )
+
         async def run_script_group(
             script_id: str, items: list[tuple[int, dict[str, Any], dict[str, Any]]]
         ) -> None:
@@ -921,8 +1196,9 @@ async def process_json_file(
                 run_script_group(script_id, items) for script_id, items in script_groups.items()
             ]
             coros.extend(
-                run_single_entry(idx, entry, prompt) for idx, entry, prompt in unmapped_items
+                run_single_entry(idx, entry, prompt) for idx, entry, prompt in single_unmapped_items
             )
+            coros.extend(run_batch_chunk(task_name, chunk) for task_name, chunk in batch_chunks)
             if coros:
                 await asyncio.gather(*coros)
         finally:
@@ -1353,15 +1629,74 @@ async def _retry_file_entries(
         else:
             unmapped_items.append((idx, entry, prompt))
 
+    batch_cfg = _get_batching_config(engine)
+    single_unmapped_items: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    batch_chunks: list[tuple[str, list[tuple[int, dict[str, Any], dict[str, Any]]]]] = []
+    if batch_cfg is not None:
+        eligible_by_task: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = {}
+        for item in unmapped_items:
+            idx, entry, prompt = item
+            if not is_batch_eligible_entry(
+                entry,
+                prompt,
+                mode=mode,
+                batching_config=batch_cfg,
+                glossary_text=glossary_text,
+                translation_pairs=shared_translate_pairs,
+                translation_cache=translation_cache,
+            ):
+                single_unmapped_items.append(item)
+                continue
+            task_name = resolve_entry_task_name(engine, mode, entry, prompt)
+            eligible_by_task.setdefault(task_name, []).append(item)
+        max_batch_size = max(int(getattr(batch_cfg, "batch_size", 2) or 2), 2)
+        for task_name, items in eligible_by_task.items():
+            for start in range(0, len(items), max_batch_size):
+                chunk = items[start : start + max_batch_size]
+                if len(chunk) < 2:
+                    single_unmapped_items.extend(chunk)
+                else:
+                    batch_chunks.append((task_name, chunk))
+    else:
+        single_unmapped_items = list(unmapped_items)
+
     contextual_pairs: dict[str, str] = {}
     retry_failures: list[dict[str, Any]] = []
     raw_by_name = _raw_by_name_from_content(raw_content) if mode == "improve" else {}
     file_changed = False
 
+    def apply_retry_success(
+        idx: int,
+        entry: dict[str, Any],
+        prompt: dict[str, Any],
+        result: dict[str, Any],
+    ) -> None:
+        nonlocal file_changed
+        entry_name = str(result.get("Name") or _entry_name(entry))
+        translated_text = str(result.get("Text") or "").strip()
+        original_text = _entry_text(entry)
+        existing_output_entry = output_entries[idx] if isinstance(output_entries[idx], dict) else {}
+        updated_output_entry = dict(existing_output_entry)
+        updated_output_entry["Name"] = entry_name
+        updated_output_entry["Text"] = result.get("Text")
+        output_entries[idx] = updated_output_entry
+        file_changed = True
+
+        raw_text = raw_by_name.get(entry_name) if mode == "improve" else None
+        _upsert_translation_detail(
+            details,
+            entry_name,
+            original_text,
+            translated_text,
+            raw_text,
+            details_touched,
+        )
+        if not prompt.get("story_context_header"):
+            file_recovered_pairs.append((original_text, str(result.get("Text") or "")))
+
     async def run_retry_entry(
         idx: int, entry: dict[str, Any], prompt: dict[str, Any]
     ) -> dict[str, Any]:
-        nonlocal file_changed
         async with semaphore:
             failure_count_before = len(retry_failures)
             result = await process_entry(
@@ -1383,31 +1718,54 @@ async def _retry_file_entries(
             )
             if len(retry_failures) > failure_count_before:
                 return result
-
-            entry_name = str(result.get("Name") or _entry_name(entry))
-            translated_text = str(result.get("Text") or "").strip()
-            original_text = _entry_text(entry)
-            existing_output_entry = (
-                output_entries[idx] if isinstance(output_entries[idx], dict) else {}
-            )
-            updated_output_entry = dict(existing_output_entry)
-            updated_output_entry["Name"] = entry_name
-            updated_output_entry["Text"] = result.get("Text")
-            output_entries[idx] = updated_output_entry
-            file_changed = True
-
-            raw_text = raw_by_name.get(entry_name) if mode == "improve" else None
-            _upsert_translation_detail(
-                details,
-                entry_name,
-                original_text,
-                translated_text,
-                raw_text,
-                details_touched,
-            )
-            if not prompt.get("story_context_header"):
-                file_recovered_pairs.append((original_text, str(result.get("Text") or "")))
+            apply_retry_success(idx, entry, prompt, result)
             return result
+
+    async def run_retry_batch_chunk(
+        task_name: str,
+        chunk: list[tuple[int, dict[str, Any], dict[str, Any]]],
+    ) -> None:
+        batch_items = [_make_batch_item(idx, entry, prompt) for idx, entry, prompt in chunk]
+        entry_indices = [idx for idx, _, _ in chunk]
+        item_results, batch_duration, batch_error = await _run_validated_batch(
+            engine,
+            batch_items,
+            entry_indices,
+            task_name,
+            mode=mode,
+            override_provider=override_provider,
+            override_tier=override_tier,
+            override_model=override_model,
+            semaphore=semaphore,
+        )
+        if item_results is None:
+            logger.warning(
+                f"Batch retry failed for {file_name} ({batch_error}); "
+                f"falling back to {len(chunk)} individual entry calls."
+            )
+            await asyncio.gather(
+                *(run_retry_entry(idx, entry, prompt) for idx, entry, prompt in chunk)
+            )
+            return
+
+        for idx, entry, prompt in chunk:
+            item_result = item_results[idx]
+            entry_name = _entry_name(entry)
+            original_text = _entry_text(entry)
+            translated_text = str(item_result.text or "")
+            _record_batch_validation_warnings(run_stats, entry_name, item_result)
+            if original_text and original_text not in shared_translate_pairs:
+                shared_translate_pairs[original_text] = translated_text
+            result = {"Name": entry_name, "Text": translated_text}
+            logger.translation_detail(
+                name=entry_name,
+                original=original_text,
+                translated=translated_text,
+                duration=batch_duration,
+                raw_translation=prompt.get("raw_translation") if isinstance(prompt, dict) else None,
+                mode=mode,
+            )
+            apply_retry_success(idx, entry, prompt, result)
 
     async def run_script_group(
         script_id: str, items: list[tuple[int, dict[str, Any], dict[str, Any]]]
@@ -1431,7 +1789,10 @@ async def _retry_file_entries(
     coros: list[Coroutine[Any, Any, Any]] = [
         run_script_group(script_id, items) for script_id, items in script_groups.items()
     ]
-    coros.extend(run_retry_entry(idx, entry, prompt) for idx, entry, prompt in unmapped_items)
+    coros.extend(
+        run_retry_entry(idx, entry, prompt) for idx, entry, prompt in single_unmapped_items
+    )
+    coros.extend(run_retry_batch_chunk(task_name, chunk) for task_name, chunk in batch_chunks)
     if coros:
         await asyncio.gather(*coros)
 

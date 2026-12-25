@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,12 @@ from src.config import (
     TierConfig,
     ValidationConfig,
 )
-from src.translator import TranslationEngine
+from src.translator import (
+    BatchTranslationItem,
+    TranslationEngine,
+    build_batch_translation_prompt,
+    parse_batch_translation_response,
+)
 from src.utils import build_translation_prompt, preprocess_text
 
 
@@ -584,4 +590,168 @@ async def test_auto_heal_disabled_fails_spaced_marker_artifacts(
     assert result.validation_retries == 1
     assert result.validation_result is not None
     assert result.validation_result.is_hard_valid is False
+    assert mock_completion.await_count == 1
+
+
+def test_batch_prompt_and_response_parser_preserve_ids_order_and_glossary() -> None:
+    items = [
+        BatchTranslationItem(
+            item_id="2",
+            name="UI/Back",
+            original_text="返回",
+            raw_translation="Trở về",
+            glossary_matches=[("返回", "Quay lại")],
+        ),
+        BatchTranslationItem(
+            item_id="0",
+            name="UI/Confirm",
+            original_text="确认",
+        ),
+    ]
+
+    prompt = build_batch_translation_prompt(items)
+    assert '"id": "2"' in prompt
+    assert '"id": "0"' in prompt
+    assert '"name": "UI/Back"' in prompt
+    assert '"raw_translation": "Trở về"' in prompt
+    assert '"glossary_matches"' in prompt
+    assert '"original": "返回"' in prompt
+    assert '"translated": "Quay lại"' in prompt
+    assert '"translations": [{"id": "<mã id>", "text": "<bản dịch>"}]' in prompt
+
+    improve_prompt = build_batch_translation_prompt(items, mode="improve")
+    assert "9. Sử dụng bản dịch thô" in improve_prompt
+
+    fenced = (
+        "```json\n"
+        '{"translations": [{"id": "0", "text": "Xác nhận"}, '
+        '{"id": "2", "text": "Quay lại"}]}\n'
+        "```"
+    )
+    parsed = parse_batch_translation_response(fenced, ["2", "0"])
+    assert list(parsed) == ["2", "0"]
+    assert parsed == {"2": "Quay lại", "0": "Xác nhận"}
+
+    dict_form = json.dumps({"translations": {"0": "Xác nhận", "2": "Quay lại"}}, ensure_ascii=False)
+    assert parse_batch_translation_response(dict_form, ["2", "0"]) == {
+        "2": "Quay lại",
+        "0": "Xác nhận",
+    }
+
+    list_form = json.dumps(
+        [{"id": 0, "text": "Xác nhận"}, {"id": "2", "text": "Quay lại"}],
+        ensure_ascii=False,
+    )
+    assert parse_batch_translation_response(list_form, ["0", "2"]) == {
+        "0": "Xác nhận",
+        "2": "Quay lại",
+    }
+
+    invalid_payloads = [
+        "not json",
+        json.dumps({"translations": [{"id": "0", "text": "Xác nhận"}]}),
+        json.dumps(
+            {
+                "translations": [
+                    {"id": "0", "text": "Xác nhận"},
+                    {"id": "0", "text": "Xác nhận"},
+                    {"id": "2", "text": "Quay lại"},
+                ]
+            }
+        ),
+        json.dumps(
+            {
+                "translations": [
+                    {"id": "0", "text": "Xác nhận"},
+                    {"id": "2", "text": "Quay lại"},
+                    {"id": "3", "text": "Thừa"},
+                ]
+            }
+        ),
+        json.dumps({"translations": [{"id": "0", "text": "   "}]}),
+        json.dumps({"translations": "invalid"}),
+    ]
+    for payload in invalid_payloads:
+        with pytest.raises(ValueError):
+            parse_batch_translation_response(payload, ["0", "2"])
+
+
+async def test_translate_batch_validates_each_item_in_one_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+    )
+    engine = TranslationEngine(cfg)
+    response_content = json.dumps(
+        {
+            "translations": [
+                {"id": "1", "text": "Xác nhận"},
+                {"id": "0", "text": "Xin chào { 0 : N0 }"},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    mock_completion = AsyncMock(return_value=_make_response(response_content))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    items = [
+        BatchTranslationItem("0", "UI/Greet", "你好{0:N0}"),
+        BatchTranslationItem("1", "UI/Confirm", "确认"),
+    ]
+    result = await engine.translate_batch(items, "translate")
+
+    assert result.succeeded is True
+    assert mock_completion.await_count == 1
+    assert result.route_used == "local_openai.local.qwen3-14b"
+    assert result.validation_outcome == "clean"
+    assert list(result.items) == ["0", "1"]
+    item0 = result.items["0"]
+    assert item0.succeeded is True
+    assert item0.validation_outcome == "clean"
+    assert item0.validation_result is not None
+    assert item0.validation_result.healed_text == "Xin chào {0:N0}"
+    assert item0.text == "Xin chào {0:N0}"
+    assert result.items["1"].text == "Xác nhận"
+    sent_prompt = mock_completion.await_args.kwargs["messages"][0]["content"]
+    assert '"id": "0"' in sent_prompt
+    assert '"id": "1"' in sent_prompt
+
+
+async def test_translate_batch_hard_invalid_item_fails_entire_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LOCAL_OPENAI_API_KEYS", raising=False)
+    cfg = _build_engine_config(
+        primary=RouteRef(provider="local_openai", tier="local", model="qwen3-14b"),
+        local_max_retries=1,
+        max_global_retries=0,
+    )
+    engine = TranslationEngine(cfg)
+    response_content = json.dumps(
+        {
+            "translations": [
+                {"id": "0", "text": "Xác nhận"},
+                {"id": "1", "text": "Cài đặt"},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    mock_completion = AsyncMock(return_value=_make_response(response_content))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+
+    items = [
+        BatchTranslationItem("0", "UI/Confirm", "确认"),
+        BatchTranslationItem("1", "UI/Setting", "设置{{0:N0}}"),
+    ]
+    result = await engine.translate_batch(items, "translate")
+
+    assert result.succeeded is False
+    assert result.items == {}
+    assert result.validation_outcome == "hard_failed"
+    assert result.error is not None
+    assert "missing_tokens" in result.error
     assert mock_completion.await_count == 1
