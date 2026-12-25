@@ -34,6 +34,7 @@ class TranslationResult:
     validation_result: ValidationResult | None = None
     validation_retries: int = 0
     validation_outcome: str = "not_run"
+    last_route: str | None = None
 
 
 class KeyPool:
@@ -215,6 +216,7 @@ class TranslationEngine:
         last_error: str | None = None
         last_validation_result: ValidationResult | None = None
         last_validation_warnings: list[str] = []
+        last_attempted_route: str | None = None
         soft_retries_remaining = max(0, int(getattr(validation_cfg, "soft_max_retries", 2)))
         validation_retries = 0
         saw_hard_validation_failure = False
@@ -238,6 +240,7 @@ class TranslationEngine:
                     continue
 
                 attempted_any_route = True
+                last_attempted_route = route.route_label
                 pool = self._get_key_pool(route)
                 limiter = self._get_limiter(route)
                 attempts = (
@@ -438,4 +441,5 @@ class TranslationEngine:
             validation_result=last_validation_result,
             validation_retries=validation_retries,
             validation_outcome=outcome,
+            last_route=last_attempted_route,
         )

@@ -164,6 +164,45 @@ Refines existing raw translations in `--raw-dir` against Chinese originals in `-
     --model deepseek-v3
 ```
 
+### Failed-Entries Report & `--retry-failed`
+
+Any `translate` or `improve` run that leaves failed entries atomically writes `<output_dir>/failed_entries.json`:
+
+```json
+{
+  "Mode": "translate",
+  "FailedCount": 1,
+  "Entries": [
+    {
+      "File": "sample.json",
+      "Index": 3,
+      "Name": "Story/Fail",
+      "Original": "原文{title}",
+      "Mode": "translate",
+      "Task": "translate",
+      "Route": "local.t.m",
+      "Error": "local.t.m: hard validation failed: missing_tokens=['{title}']",
+      "ValidationOutcome": "hard_failed",
+      "ValidationRetries": 1,
+      "ValidationWarnings": ["Missing required tokens: ['{title}']"]
+    }
+  ]
+}
+```
+
+- The report is written only when failures exist; `Index` is omitted when unavailable, and a subsequent clean run removes any stale report.
+- `--retry-failed <path>` reloads a report (the object schema above, a top-level list, or an `Entries`/`entries`/`FailedEntries` field), reprocesses only matching entries in `translate`/`improve` mode, and skips pre-flight glossary auto-sync. Missing/malformed reports (requiring `File`, `Name`, and `Original`) and `glossary` mode are rejected before `logs/` is created.
+- Retry groups entries by source `File`, matches by `Index` + `Name` + stripped `Original` (with a `Name`/`Original` scan fallback), and preserves flowchart script ordering and dialogue windows for mapped story entries. Existing successful output JSON entries, `translation_details.json` records, and `translation_pairs.txt` lines remain intact; per-file JSONs, details, pairs, and the report itself are updated atomically only for recovered entries. Failed retries stay uncached, keep original text, and remain recorded with updated error/validation metadata; the report is removed when nothing remains failed.
+
+```bash
+.venv/bin/lom-translate \
+    -c config.toml \
+    -m translate \
+    -id Resource/LeanLocalJson \
+    -od translated_output \
+    --retry-failed translated_output/failed_entries.json
+```
+
 ### Full Flag Table (`lom-translate` / `src.main`)
 
 Verified directly against `build_parser()` in `src/main.py`:
@@ -185,6 +224,7 @@ Verified directly against `build_parser()` in `src/main.py`:
 | `-ff` | `--flowchart-file` | `str` | `[run].flowchart_file` | Path to `story_flowchart.json` (must exist if explicitly passed via CLI; warning-and-continue if configured in TOML and missing). |
 | `-rf` | `--relationship-file` | `str` | `[run].relationship_file` | Path to `relationship_matrix.json` (must exist if explicitly passed via CLI; warning-and-continue if configured in TOML and missing). |
 | `-dw` | `--dialogue-window` | `int` (`>= 0`) | `[run].dialogue_window` (`4`) | Number of preceding dialogue turns injected into the sliding context window. |
+| — | `--retry-failed` | `str` | `None` | Path to a `failed_entries.json` report; reprocess only failed entries atomically (`translate`/`improve` only; skips pre-flight glossary sync). |
 | — | `--provider` | `str` | `task.primary.provider` | Override primary provider for the selected task. |
 | — | `--tier` | `str` | `task.primary.tier` | Override primary tier for the selected task. |
 | — | `--model` | `str` | `task.primary.model` | Override primary model alias for the selected task. |

@@ -97,7 +97,7 @@ Implements the `Provider -> Tier & Model -> Task` TOML configuration schema via 
 Multi-provider, multi-tier asynchronous LLM engine powered by `litellm.acompletion`. Sets `litellm.suppress_debug_info = True` at module level.
 
 #### `TranslationResult`
-- Dataclass `(text: str, succeeded: bool, route_used: str | None = None, error: str | None = None, validation_warnings: list[str] = [], validation_result: ValidationResult | None = None, validation_retries: int = 0, validation_outcome: str = "not_run")`.
+- Dataclass `(text: str, succeeded: bool, route_used: str | None = None, error: str | None = None, validation_warnings: list[str] = [], validation_result: ValidationResult | None = None, validation_retries: int = 0, validation_outcome: str = "not_run", last_route: str | None = None)`. `last_route` records the final attempted route label on exhaustion so failure reports retain the route context even when `route_used` is `None`.
 
 #### `KeyPool`
 - **Purpose**: Thread-safe universal round-robin API key rotator.
@@ -137,7 +137,7 @@ Multi-provider, multi-tier asynchronous LLM engine powered by `litellm.acompleti
      - On exception, sanitizes error, logs it, and sleeps `route.rate_limit_delay` if more attempts remain on this route.
      - **Early exit**: If `not attempted_any_route` (every route lacked required API keys), breaks immediately without sleeping.
      - **Global cooldown**: If more global cycles remain, sleeps `routes[0].quota_cooldown` seconds.
-  5. **Exhaustion fallback**: Logs `critical` and returns `TranslationResult(text=text, succeeded=False, error=last_error, validation_warnings=..., validation_result=..., validation_retries=..., validation_outcome="hard_failed"|"disabled"|"not_run")`; hard failures return the original text and are never cached by `process_entry()`.
+  5. **Exhaustion fallback**: Logs `critical` and returns `TranslationResult(text=text, succeeded=False, error=last_error, validation_warnings=..., validation_result=..., validation_retries=..., validation_outcome="hard_failed"|"disabled"|"not_run", last_route=last_attempted_route)`; hard failures return the original text and are never cached by `process_entry()`.
 
 ---
 
@@ -162,7 +162,7 @@ Orchestrates per-entry caching/translation and per-file concurrent execution wit
   - Iterates `next_keys`: formats lookahead original lines as `- {speaker}: {orig}` under `"Lời thoại kế tiếp (để tham khảo ngữ cảnh):"`.
   - Calls `build_translation_prompt(...)` with the combined `story_context` and overwrites `prompt_data["prompt"]`.
 
-#### `async process_entry(entry, translate_pairs, engine, ...) -> dict[str, Any]`
+#### `async process_entry(entry, translate_pairs, engine, ..., failed_entries=None, file_name=None, entry_index=None) -> dict[str, Any]`
 - **3-Tier Context-Safe Cache + LLM Fallback**:
   - Validates `"Name"` and `"Text"` exist (returns `entry` unchanged with warning if missing).
   - **Tier 0 (Short-circuit)**: Empty `original_text` increments `run_stats["empty"]`; `original_text in SPECIAL_CHARS` increments `run_stats["special_chars"]` and returns verbatim.
@@ -175,18 +175,30 @@ Orchestrates per-entry caching/translation and per-file concurrent execution wit
   - **Tier 3 (Old translation cache)**: Looks up `translation_cache.get(original_text)`; increments `run_stats["from_cache"]`.
   - **Tier 4 (LLM call)**: Normalizes `engine_prompt_data` (ensuring marker-space `original_text` via `preprocess_text()` and default `glossary_matches=[]` when missing; passes string prompt_data through unchanged) and calls `await engine.translate_text(...)`.
     - Reads `result.validation_warnings`, `result.validation_retries`, and `result.validation_outcome`; increments `run_stats["validation_retries"]` and, on failed hard validation (`succeeded=False`, `validation_outcome="hard_failed"`), `run_stats["validation_failures"]`.
-    - **Cache integrity invariant**: If `not result.succeeded`, increments `run_stats["failed"]`, logs warning plus any failed-entry validation warnings, and returns `{"Name": name, "Text": result.text}` **without writing to `contextual_pairs` or `translate_pairs`**.
+    - **Cache integrity invariant**: If `not result.succeeded`, increments `run_stats["failed"]`, logs warning plus any failed-entry validation warnings, and returns `{"Name": name, "Text": result.text}` **without writing to `contextual_pairs` or `translate_pairs`**. When `failed_entries` is supplied, appends a structured failure record (`File`, `Name`, `Original`, `Mode`, `Task`, `Route` from `route_used` or `last_route` fallback, `Error`, `ValidationOutcome`, `ValidationRetries`, `ValidationWarnings`, plus `Index` when `entry_index` is not `None`).
     - If `result.succeeded` with validation warnings (`validation_warnings` non-empty or `validation_outcome=="soft_accepted"`), increments `run_stats["validation_warnings"]` and logs accepted warnings.
     - Caches raw unescaped `result.text` in `contextual_pairs` (when contextual) or `translate_pairs` (when non-contextual) and logs `logger.translation_detail(...)`.
 
-#### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ...)`
+#### `async process_json_file(file_path, file_content, translated_file_content, all_data_dict, translation_pairs, engine, ..., failed_entries=None)`
 - **Algorithm**:
   1. Validates `translated_dir` is provided in `improve` mode.
   2. Parses JSON, runs `await prepare_prompt_data(...)`, extracts `(entries_list, is_array_format)` via `parse_json_entries(data)`, and pairs entries with prompts via `_create_translation_tasks()`.
   3. Indexes `orig_by_key` and `speaker_by_key`; partitions entries into `script_groups` (when `flowchart` is active and entry has `script_id` or `story_context_header`) vs `unmapped_items`.
   4. Runs all `run_script_group` coroutines (sequential within each script, calling `_inject_dialogue_window` before each entry) concurrently with all `unmapped_items` via `asyncio.gather(*coros)`, all sharing a per-file `asyncio.Semaphore(max(max_concurrent, 1))`.
   5. **Sliding window failure guard**: `run_script_group` records `failed_before` and `failed_after` around `run_single_entry()` and only inserts `result_text` into `translated_by_key` when `failed_after == failed_before`, ensuring failed lines do not pollute subsequent prompts' `=>` translations.
-  6. Reassembles `final_translations` in exact original index order, writes `<json_output_dir>/<file_name>` preserving `entries.Array` vs direct `entries` list (`ensure_ascii=False, indent=2`), and appends valid records to `all_data_dict` via `_process_and_store_results()` (`"Raw"` populated in `improve` mode, `None` in `translate` mode).
+  6. Reassembles `final_translations` in exact original index order, writes `<json_output_dir>/<file_name>` preserving `entries.Array` vs direct `entries` list (`ensure_ascii=False, indent=2`), and appends valid records to `all_data_dict` via `_process_and_store_results()` (`"Raw"` populated in `improve` mode, `None` in `translate` mode). Passes `failed_entries`, `file_name`, and each entry's original `idx` into `process_entry()` for failure reporting.
+
+#### Failed-Entries Report & Targeted Retry (Stage 5 / M3.1)
+
+- **`FAILED_ENTRIES_FILENAME = "failed_entries.json"`**: Standard report filename under `<output_dir>/`.
+- **`load_failed_entries_report(path) -> list[dict[str, Any]]`**: Reads UTF-8 JSON from either a top-level list, an object with `Entries`, `entries`, or `FailedEntries`, or the full report schema; validates every record is an object containing non-empty `File` and `Name` plus an `Original` field (raising `ValueError` otherwise), coerces those three fields to strings, and drops non-integer `Index` values.
+- **`async write_failed_entries_report(path, failed_entries, mode) -> bool`**: When `failed_entries` is empty, unlinks any stale report file and returns `False`. Otherwise writes `{"Mode": mode, "FailedCount": len(failed_entries), "Entries": [...]}` atomically via `async_atomic_write_json(path, report, indent=2)` (creating parent dirs) and returns `True`.
+- **`async retry_failed_entries(failed_records, input_dir, json_output_dir, engine, ..., mode="translate", raw_dir=None, glossary_text=None, translation_cache=None, all_data_dict=None, run_stats=None, max_concurrent=5, override_provider=None, override_tier=None, override_model=None, flowchart=None, relationship_matrix=None, dialogue_window=4) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]`**:
+  1. Groups records by source `File` in first-seen order while preserving per-file concurrency via `asyncio.Semaphore(max(max_concurrent, 1))`; records missing `File` stay failed with an explicit error.
+  2. Per file (`_retry_file_entries`), reads the source JSON from `input_dir/<File>` and existing output JSON from `json_output_dir/<File>` (if present), validates output schema compatibility, and prepares prompt data with the same glossary/flowchart/relationship/dialogue parameters as normal runs. Missing/unreadable source or mismatched layout leaves all of that file's records failed with updated errors and never overwrites output.
+  3. Matches each record to a source entry via `_match_failed_record()`: when `Index` is an in-range integer and matches `Name` + stripped `Original`, uses it; otherwise scans for the first unclaimed entry with matching `Name` + stripped `Original` (falling back to the first match when all are claimed). Unmatched records stay failed with an explanatory error.
+  4. Reprocesses **only** matched entries through `process_entry()` with fresh local shared/contextual caches (failure-safe: failed retries are never cached), preserving flowchart script ordering and live dialogue windows for mapped story entries. On recovery, updates the output entry in place (preserving original order/other keys), upserts a `translation_details` record matched by `Name` + stripped `Original` (`Raw` from existing raw JSON in `improve` mode), and returns non-contextual `(original, translated)` pairs. Per-file output JSON is written atomically only if at least one entry recovered; successful output entries and details remain untouched.
+  5. Collects failed retries from `process_entry()` (with refreshed route/error/validation metadata) plus helper `_record_still_failed()` records for setup/matching/prompt failures (`Route=""`, `Error` message, `ValidationOutcome="not_run"`, zero retries/warnings).
 
 ---
 
@@ -434,23 +446,27 @@ CLI entry point (`lom-translate`) managing validation, pre-flight glossary sync,
 - Loops indefinitely pulling tuples from `queue`, awaiting `process_json_file(...)`, updating the file progress bar, and calling `queue.task_done()` inside `finally`.
 
 #### `build_parser() -> argparse.ArgumentParser`
-- Defines all `lom-translate` CLI flags (`-c/--config-file`, `-m/--mode`, `-id/--input-dir`, `-od/--output-dir`, `-rd/--raw-dir`, `-jod`, `-dod`, `-pod`, `-gf/--glossary-file`, `--no-auto-glossary`, `-old/--old-dir`, `-olf/--old-file`, `-ff/--flowchart-file`, `-rf/--relationship-file`, `-dw/--dialogue-window`, `--provider`, `--tier`, `--model`).
+- Defines all `lom-translate` CLI flags (`-c/--config-file`, `-m/--mode`, `-id/--input-dir`, `-od/--output-dir`, `-rd/--raw-dir`, `-jod`, `-dod`, `-pod`, `-gf/--glossary-file`, `--no-auto-glossary`, `-old/--old-dir`, `-olf/--old-file`, `-ff/--flowchart-file`, `-rf/--relationship-file`, `-dw/--dialogue-window`, `--retry-failed`, `--provider`, `--tier`, `--model`).
 
 #### `async main_async(argv=None)` & `main(argv=None)`
 - **Precedence & Validation**:
   1. Loads `config = load_config(args.config_file)` and merges CLI flags over `[run]` defaults.
-  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode).
-  3. Calls `logger.enable_file_logging()` **only after all validation succeeds** (so `--help` and bad CLI flags never create `logs/`).
+  2. Validates `mode`, `--raw-dir` (required in `improve`), mutual exclusion of `--old-dir` and `--old-file`, `dialogue_window >= 0`, explicit flowchart/relationship paths, non-empty `input_dir/*.json`, and route resolution (`improve_glossary` fallback to `translate` in `glossary` mode). When `--retry-failed` is provided, rejects `glossary` mode (`parser.error`), verifies the report file exists, and validates it with `load_failed_entries_report()` before any logging setup.
+  3. Calls `logger.enable_file_logging()` **only after all validation succeeds** (so `--help`, bad CLI flags, and missing/malformed failed reports never create `logs/`).
 - **Output setup & context loading**:
   - Skips creating `output_dir/(json, details, pairs)` in `glossary` mode.
   - Lazily imports and loads `StoryFlowchart` and `RelationshipMatrix` (explicit CLI flags fail fast via `parser.error`; config paths warn and continue on missing/corrupt files).
 - **Pre-flight glossary sync**:
-  - Active when `mode == "glossary"` or `(run_cfg.auto_sync_glossary and not args.no_auto_glossary)`.
+  - Active when `mode == "glossary"` or `(run_cfg.auto_sync_glossary and not args.no_auto_glossary)`; skipped entirely when `--retry-failed` is active.
   - Runs `autocheck_and_sync_glossary()`, logs sync stats, and returns immediately when `mode == "glossary"`.
+- **Targeted retry branch (`--retry-failed`)**:
+  - Loads existing `translation_details.json` (`_load_existing_details()`) and `translation_pairs.txt` lines safely, aborting with an error log if either is unreadable/malformed.
+  - Calls `retry_failed_entries()` with the active engine, loaded glossary/cache/flowchart/matrix, route overrides, and a fresh validation/failure `run_stats` dict; atomically rewrites `translation_details.json`, updates recovered non-contextual pairs in place via `_apply_recovered_pairs()` (escaped `original=translated`, replacing matching lines or appending new ones while preserving successful lines/order), atomically rewrites `translation_pairs.txt`, and calls `write_failed_entries_report()` on the loaded report path (updating remaining failures or unlinking the report when empty).
+  - Logs recovered/still-failed counts and validation stats, then returns without running the producer-consumer pipeline.
 - **Pipeline execution & persistence**:
   - Loads remaining caches concurrently via `asyncio.gather()`.
-  - Launches `producer_task` and `consumer_task`, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
-  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), initializes/aggregates `run_stats` keys including `validation_warnings`, `validation_retries`, and `validation_failures`, then logs `logger.run_summary(...)`.
+  - Launches `producer_task` and `consumer_task` with a shared `failed_entries` list, awaits `producer_task`, awaits `queue.join()`, then cancels and reaps `consumer_task`.
+  - Writes `details/translation_details.json` and `pairs/translation_pairs.txt` (escaped via `postprocess_text(..., for_json=False)`), initializes/aggregates `run_stats` keys including `validation_warnings`, `validation_retries`, and `validation_failures`, then calls `write_failed_entries_report(base_output_dir / "failed_entries.json", failed_entries, mode)` (writing only when failures exist, otherwise removing stale reports; write errors log and continue), and logs `logger.run_summary(...)` plus written artifact paths.
 
 ---
 

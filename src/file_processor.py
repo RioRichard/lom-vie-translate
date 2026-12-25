@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import heapq
 import json
 import time
@@ -192,6 +193,9 @@ async def process_entry(
     override_tier: str | None = None,
     override_model: str | None = None,
     contextual_pairs: dict[str, str] | None = None,
+    failed_entries: list[dict[str, Any]] | None = None,
+    file_name: str | None = None,
+    entry_index: int | None = None,
 ) -> dict[str, Any]:
     """Process a single entry for translation or improvement.
 
@@ -209,6 +213,9 @@ async def process_entry(
         override_tier: Optional tier override for routing.
         override_model: Optional model override for routing.
         contextual_pairs: Optional context-safe cache keyed by '{Name}::{original_text}' for story lines.
+        failed_entries: Optional list collecting structured failure records for report export.
+        file_name: Optional source file name recorded in failure reports.
+        entry_index: Optional source entry index recorded in failure reports for targeted retry.
 
     Returns:
         dict: The processed entry with translated text.
@@ -333,6 +340,24 @@ async def process_entry(
         )
         for warning in validation_warnings:
             logger.warning(f"Validation warning for failed entry '{name}': {warning}")
+        if failed_entries is not None:
+            failure_record: dict[str, Any] = {
+                "File": file_name or "",
+                "Name": name,
+                "Original": original_text,
+                "Mode": mode,
+                "Task": resolved_task,
+                "Route": getattr(result, "route_used", None)
+                or getattr(result, "last_route", None)
+                or "",
+                "Error": result.error or "unknown error",
+                "ValidationOutcome": validation_outcome,
+                "ValidationRetries": validation_retries,
+                "ValidationWarnings": validation_warnings,
+            }
+            if entry_index is not None:
+                failure_record["Index"] = entry_index
+            failed_entries.append(failure_record)
         return {"Name": name, "Text": result.text}
 
     if validation_warnings or validation_outcome == "soft_accepted":
@@ -378,6 +403,7 @@ async def process_json_file(
     flowchart: Any | None = None,
     relationship_matrix: Any | None = None,
     dialogue_window: int = 4,
+    failed_entries: list[dict[str, Any]] | None = None,
 ) -> None:
     """Process a JSON file for translation or improvement."""
     if mode == "improve" and not translated_dir:
@@ -461,6 +487,9 @@ async def process_json_file(
                     override_tier=override_tier,
                     override_model=override_model,
                     contextual_pairs=contextual_pairs,
+                    failed_entries=failed_entries,
+                    file_name=file_name,
+                    entry_index=idx,
                 )
                 pbar.update(1)
                 translations[idx] = result
@@ -590,3 +619,500 @@ async def _process_and_store_results(
                 "Translated": final_text,
             }
             all_data_dict.append(entry_details)
+
+
+FAILED_ENTRIES_FILENAME = "failed_entries.json"
+
+
+def _entry_name(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("Name") or entry.get("key") or "")
+
+
+def _entry_text(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("Text") or entry.get("value") or "").strip()
+
+
+def load_failed_entries_report(path: str | Path) -> list[dict[str, Any]]:
+    """Load and validate a failed-entries report for targeted retry."""
+    report_path = Path(path)
+    raw_text = report_path.read_text(encoding="utf-8")
+    data = json.loads(raw_text)
+
+    if isinstance(data, dict):
+        entries = data.get("Entries")
+        if entries is None:
+            entries = data.get("entries")
+        if entries is None:
+            entries = data.get("FailedEntries")
+    elif isinstance(data, list):
+        entries = data
+    else:
+        entries = None
+
+    if not isinstance(entries, list):
+        raise ValueError(
+            "Failed entries report must be a JSON list or an object containing an 'Entries' list."
+        )
+
+    records: list[dict[str, Any]] = []
+    for idx, raw_record in enumerate(entries):
+        if not isinstance(raw_record, dict):
+            raise ValueError(f"Failed entry at position {idx} must be a JSON object.")
+        file_name = raw_record.get("File")
+        name = raw_record.get("Name")
+        original = raw_record.get("Original")
+        if not file_name or name in (None, "") or original is None:
+            raise ValueError(
+                f"Failed entry at position {idx} must include File, Name, and Original."
+            )
+        record = dict(raw_record)
+        record["File"] = str(file_name)
+        record["Name"] = str(name)
+        record["Original"] = str(original)
+        index = record.get("Index")
+        if index is not None and not isinstance(index, int):
+            record.pop("Index", None)
+        records.append(record)
+    return records
+
+
+async def write_failed_entries_report(
+    path: str | Path,
+    failed_entries: list[dict[str, Any]],
+    mode: str,
+) -> bool:
+    """Atomically write the failed-entries report, or remove it when no failures remain."""
+    report_path = Path(path)
+    if not failed_entries:
+        try:
+            report_path.unlink()
+        except FileNotFoundError:
+            pass
+        return False
+
+    report = {
+        "Mode": mode,
+        "FailedCount": len(failed_entries),
+        "Entries": [dict(entry) for entry in failed_entries],
+    }
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    await async_atomic_write_json(report_path, report, indent=2)
+    return True
+
+
+def _record_still_failed(record: dict[str, Any], error: str) -> dict[str, Any]:
+    updated = dict(record)
+    updated["Route"] = ""
+    updated["Error"] = error
+    updated["ValidationOutcome"] = "not_run"
+    updated["ValidationRetries"] = 0
+    updated["ValidationWarnings"] = []
+    return updated
+
+
+def _match_failed_record(
+    record: dict[str, Any],
+    entries: list[dict[str, Any]],
+    claimed_indices: set[int],
+) -> int | None:
+    name = str(record.get("Name") or "")
+    original = str(record.get("Original") or "").strip()
+    index = record.get("Index")
+    if isinstance(index, int) and 0 <= index < len(entries):
+        candidate = entries[index]
+        if _entry_name(candidate) == name and _entry_text(candidate) == original:
+            return index
+
+    candidates = [
+        idx
+        for idx, entry in enumerate(entries)
+        if _entry_name(entry) == name and _entry_text(entry) == original
+    ]
+    if not candidates:
+        return None
+    for idx in candidates:
+        if idx not in claimed_indices:
+            return idx
+    return candidates[0]
+
+
+def _raw_by_name_from_content(translated_file_content: str | None) -> dict[str, str]:
+    raw_by_name: dict[str, str] = {}
+    if not translated_file_content:
+        return raw_by_name
+    try:
+        raw_translation_data = json.loads(translated_file_content)
+    except json.JSONDecodeError:
+        return raw_by_name
+    if not isinstance(raw_translation_data, dict):
+        return raw_by_name
+    raw_entries, _ = parse_json_entries(raw_translation_data)
+    for trans_entry in raw_entries:
+        trans_name = trans_entry.get("Name") or trans_entry.get("key")
+        if trans_name and trans_name not in raw_by_name:
+            raw_text = trans_entry.get("Text") or trans_entry.get("value") or ""
+            raw_by_name[str(trans_name)] = str(raw_text).strip()
+    return raw_by_name
+
+
+def _upsert_translation_detail(
+    all_data_dict: list[dict[str, Any]],
+    name: str,
+    original: str,
+    translated: str,
+    raw: str | None,
+    touched_indices: set[int],
+) -> None:
+    if not name or not original or not translated:
+        return
+    for idx, item in enumerate(all_data_dict):
+        if idx in touched_indices or not isinstance(item, dict):
+            continue
+        if item.get("Name") == name and str(item.get("Original") or "").strip() == original:
+            item["Translated"] = translated
+            item["Raw"] = raw
+            touched_indices.add(idx)
+            return
+    all_data_dict.append(
+        {
+            "Name": name,
+            "Original": original,
+            "Raw": raw,
+            "Translated": translated,
+        }
+    )
+    touched_indices.add(len(all_data_dict) - 1)
+
+
+async def _retry_file_entries(
+    file_name: str,
+    file_records: list[dict[str, Any]],
+    *,
+    input_root: Path,
+    output_root: Path,
+    engine: TranslationEngine,
+    mode: str,
+    raw_dir: str | Path | None,
+    glossary_text: dict[str, str] | None,
+    translation_cache: dict[str, str] | None,
+    details: list[dict[str, Any]],
+    details_touched: set[int],
+    shared_translate_pairs: dict[str, str],
+    run_stats: dict[str, int] | None,
+    semaphore: asyncio.Semaphore,
+    override_provider: str | None,
+    override_tier: str | None,
+    override_model: str | None,
+    flowchart: Any | None,
+    relationship_matrix: Any | None,
+    dialogue_window: int,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    file_still_failed: list[dict[str, Any]] = []
+    file_recovered_pairs: list[tuple[str, str]] = []
+    input_path = input_root / file_name
+    if not input_path.is_file():
+        error = f"Source file not found: {input_path}"
+        logger.error(error)
+        file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+        return file_still_failed, file_recovered_pairs
+
+    try:
+        input_data = json.loads(input_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        error = f"Could not read source file '{file_name}': {exc}"
+        logger.error(error)
+        file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+        return file_still_failed, file_recovered_pairs
+
+    if not isinstance(input_data, dict):
+        error = f"Source file '{file_name}' does not contain a JSON object."
+        logger.error(error)
+        file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+        return file_still_failed, file_recovered_pairs
+
+    input_entries, is_array_format = parse_json_entries(input_data)
+
+    raw_content: str | None = None
+    if mode == "improve" and raw_dir:
+        raw_path = Path(raw_dir) / file_name
+        if raw_path.is_file():
+            try:
+                raw_content = raw_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                logger.warning(f"Could not read raw translated file '{raw_path}': {exc}")
+        else:
+            logger.warning(
+                f"No raw translated file found for {file_name} in improve mode. "
+                "Retrying with original prompt context only."
+            )
+
+    output_path = output_root / file_name
+    if output_path.is_file():
+        try:
+            output_data = json.loads(output_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            error = f"Existing output file '{file_name}' could not be read safely: {exc}"
+            logger.error(error)
+            file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+            return file_still_failed, file_recovered_pairs
+        output_entries, output_is_array = parse_json_entries(output_data)
+        if isinstance(output_data, dict) and (
+            output_is_array != is_array_format or len(output_entries) != len(input_entries)
+        ):
+            error = (
+                f"Existing output file '{file_name}' does not match the input entry "
+                "layout; preserving it unchanged."
+            )
+            logger.error(error)
+            file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+            return file_still_failed, file_recovered_pairs
+    else:
+        output_data = copy.deepcopy(input_data)
+        output_entries, output_is_array = parse_json_entries(output_data)
+
+    try:
+        prompt_data_list, _ = await prepare_prompt_data(
+            original_file_path=input_path,
+            original_data=input_data,
+            translated_file_content=raw_content,
+            original_to_translated=glossary_text,
+            flowchart=flowchart,
+            relationship_matrix=relationship_matrix,
+            dialogue_window=dialogue_window,
+        )
+    except Exception as exc:
+        error = f"Failed to prepare prompts for '{file_name}': {exc}"
+        logger.error(error)
+        file_still_failed.extend(_record_still_failed(rec, error) for rec in file_records)
+        return file_still_failed, file_recovered_pairs
+
+    matched_records: dict[int, list[dict[str, Any]]] = {}
+    claimed_indices: set[int] = set()
+    for record in file_records:
+        matched_idx = _match_failed_record(record, input_entries, claimed_indices)
+        if matched_idx is None:
+            file_still_failed.append(
+                _record_still_failed(
+                    record,
+                    f"Original entry not found in source file '{file_name}': "
+                    f"Name='{record.get('Name')}', Original='{record.get('Original')}'",
+                )
+            )
+            continue
+        matched_records.setdefault(matched_idx, []).append(record)
+        claimed_indices.add(matched_idx)
+
+    if not matched_records:
+        return file_still_failed, file_recovered_pairs
+
+    tasks = _create_translation_tasks(input_entries, prompt_data_list)
+    orig_by_key: dict[str, str] = {}
+    speaker_by_key: dict[str, str] = {}
+    translated_by_key: dict[str, str] = {}
+    for idx, (entry, prompt) in enumerate(tasks):
+        name = _entry_name(entry)
+        orig_text = str(prompt.get("original_text") or "")
+        if name and orig_text:
+            _store_by_key(orig_by_key, name, orig_text)
+        speaker_label = prompt.get("speaker_label")
+        if name and speaker_label:
+            _store_by_key(speaker_by_key, name, str(speaker_label))
+        if idx not in matched_records and idx < len(output_entries):
+            output_text = _entry_text(output_entries[idx])
+            if name and output_text:
+                _store_by_key(translated_by_key, name, output_text)
+
+    script_groups: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = {}
+    unmapped_items: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for idx in sorted(matched_records):
+        if idx >= len(tasks):
+            error = f"Source entry index {idx} could not be prepared for retry."
+            for record in matched_records[idx]:
+                file_still_failed.append(_record_still_failed(record, error))
+            continue
+        entry, prompt = tasks[idx]
+        script_id = prompt.get("script_id")
+        if flowchart is not None and (script_id or prompt.get("story_context_header")):
+            group_id = str(script_id or "__story__")
+            script_groups.setdefault(group_id, []).append((idx, entry, prompt))
+        else:
+            unmapped_items.append((idx, entry, prompt))
+
+    contextual_pairs: dict[str, str] = {}
+    retry_failures: list[dict[str, Any]] = []
+    raw_by_name = _raw_by_name_from_content(raw_content) if mode == "improve" else {}
+    file_changed = False
+
+    async def run_retry_entry(
+        idx: int, entry: dict[str, Any], prompt: dict[str, Any]
+    ) -> dict[str, Any]:
+        nonlocal file_changed
+        async with semaphore:
+            failure_count_before = len(retry_failures)
+            result = await process_entry(
+                entry=entry,
+                translate_pairs=shared_translate_pairs,
+                engine=engine,
+                mode=mode,
+                task_name=mode,
+                prompt_data=prompt,
+                glossary_text=glossary_text,
+                translation_cache=translation_cache,
+                run_stats=run_stats,
+                override_provider=override_provider,
+                override_tier=override_tier,
+                override_model=override_model,
+                contextual_pairs=contextual_pairs,
+                failed_entries=retry_failures,
+                file_name=file_name,
+                entry_index=idx,
+            )
+            if len(retry_failures) > failure_count_before:
+                return result
+
+            entry_name = str(result.get("Name") or _entry_name(entry))
+            translated_text = str(result.get("Text") or "").strip()
+            original_text = _entry_text(entry)
+            existing_output_entry = (
+                output_entries[idx] if isinstance(output_entries[idx], dict) else {}
+            )
+            updated_output_entry = dict(existing_output_entry)
+            updated_output_entry["Name"] = entry_name
+            updated_output_entry["Text"] = result.get("Text")
+            output_entries[idx] = updated_output_entry
+            file_changed = True
+
+            raw_text = raw_by_name.get(entry_name) if mode == "improve" else None
+            _upsert_translation_detail(
+                details,
+                entry_name,
+                original_text,
+                translated_text,
+                raw_text,
+                details_touched,
+            )
+            if not prompt.get("story_context_header"):
+                file_recovered_pairs.append((original_text, str(result.get("Text") or "")))
+            return result
+
+    async def run_script_group(
+        script_id: str, items: list[tuple[int, dict[str, Any], dict[str, Any]]]
+    ) -> None:
+        ordered = _order_script_items(items, script_id=script_id, flowchart=flowchart)
+        for idx, entry, prompt in ordered:
+            _inject_dialogue_window(
+                prompt_data=prompt,
+                orig_by_key=orig_by_key,
+                translated_by_key=translated_by_key,
+                speaker_by_key=speaker_by_key,
+            )
+            failure_count_before = len(retry_failures)
+            result = await run_retry_entry(idx, entry, prompt)
+            if len(retry_failures) == failure_count_before:
+                entry_name = str(result.get("Name") or _entry_name(entry))
+                result_text = str(result.get("Text") or "").strip()
+                if entry_name and result_text:
+                    _store_by_key(translated_by_key, entry_name, result_text)
+
+    coros: list[Coroutine[Any, Any, Any]] = [
+        run_script_group(script_id, items) for script_id, items in script_groups.items()
+    ]
+    coros.extend(run_retry_entry(idx, entry, prompt) for idx, entry, prompt in unmapped_items)
+    if coros:
+        await asyncio.gather(*coros)
+
+    if file_changed:
+        await async_atomic_write_json(output_path, output_data, indent=2)
+    file_still_failed.extend(retry_failures)
+    return file_still_failed, file_recovered_pairs
+
+
+async def retry_failed_entries(
+    failed_records: list[dict[str, Any]],
+    input_dir: str | Path,
+    json_output_dir: str | Path,
+    engine: TranslationEngine,
+    *,
+    mode: str = "translate",
+    raw_dir: str | Path | None = None,
+    glossary_text: dict[str, str] | None = None,
+    translation_cache: dict[str, str] | None = None,
+    all_data_dict: list[dict[str, Any]] | None = None,
+    run_stats: dict[str, int] | None = None,
+    max_concurrent: int = 5,
+    override_provider: str | None = None,
+    override_tier: str | None = None,
+    override_model: str | None = None,
+    flowchart: Any | None = None,
+    relationship_matrix: Any | None = None,
+    dialogue_window: int = 4,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """Reprocess only reported failed entries, preserving successful outputs.
+
+    Per-file JSONs are atomically updated only when at least one entry recovers.
+    Existing details are updated in ``all_data_dict`` for recovered entries, and
+    non-contextual recovered pairs are returned for atomic ``translation_pairs.txt``
+    updates without rewriting successful lines.
+
+    Returns:
+        ``(still_failed_records, recovered_pairs)`` where ``recovered_pairs`` maps
+        raw original text to raw translated text for non-contextual recovered entries.
+    """
+    input_root = Path(input_dir)
+    output_root = Path(json_output_dir)
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    still_failed: list[dict[str, Any]] = []
+    recovered_pairs: list[tuple[str, str]] = []
+    details = all_data_dict if all_data_dict is not None else []
+    details_touched: set[int] = set()
+    shared_translate_pairs: dict[str, str] = {}
+
+    records_by_file: dict[str, list[dict[str, Any]]] = {}
+    file_order: list[str] = []
+    for record in failed_records:
+        file_name = str(record.get("File") or "")
+        if not file_name:
+            still_failed.append(
+                _record_still_failed(record, "Cannot retry failed entry without source File.")
+            )
+            continue
+        if file_name not in records_by_file:
+            records_by_file[file_name] = []
+            file_order.append(file_name)
+        records_by_file[file_name].append(record)
+
+    concurrency = max(max_concurrent, 1)
+    semaphore = asyncio.Semaphore(concurrency)
+
+    for file_name in file_order:
+        file_failed, file_pairs = await _retry_file_entries(
+            file_name,
+            records_by_file[file_name],
+            input_root=input_root,
+            output_root=output_root,
+            engine=engine,
+            mode=mode,
+            raw_dir=raw_dir,
+            glossary_text=glossary_text,
+            translation_cache=translation_cache,
+            details=details,
+            details_touched=details_touched,
+            shared_translate_pairs=shared_translate_pairs,
+            run_stats=run_stats,
+            semaphore=semaphore,
+            override_provider=override_provider,
+            override_tier=override_tier,
+            override_model=override_model,
+            flowchart=flowchart,
+            relationship_matrix=relationship_matrix,
+            dialogue_window=dialogue_window,
+        )
+        still_failed.extend(file_failed)
+        recovered_pairs.extend(file_pairs)
+
+    return still_failed, recovered_pairs

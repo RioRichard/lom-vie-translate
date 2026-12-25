@@ -12,7 +12,13 @@ import aiofiles
 from tqdm.asyncio import tqdm as async_tqdm
 
 from src.config import VALID_MODES, load_config
-from src.file_processor import process_json_file
+from src.file_processor import (
+    FAILED_ENTRIES_FILENAME,
+    load_failed_entries_report,
+    process_json_file,
+    retry_failed_entries,
+    write_failed_entries_report,
+)
 from src.glossary import (
     autocheck_and_sync_glossary,
     load_glossary_async,
@@ -20,7 +26,11 @@ from src.glossary import (
 )
 from src.logger import logger
 from src.translator import TranslationEngine
-from src.utils import async_atomic_write_json, async_atomic_write_text, postprocess_text
+from src.utils import (
+    async_atomic_write_json,
+    async_atomic_write_text,
+    postprocess_text,
+)
 
 
 async def file_producer(
@@ -124,6 +134,7 @@ async def file_consumer(
     flowchart=None,
     relationship_matrix=None,
     dialogue_window=4,
+    failed_entries=None,
 ):
     while True:
         original_file_path, original_content, _, translated_content = await queue.get()
@@ -150,11 +161,34 @@ async def file_consumer(
                 flowchart=flowchart,
                 relationship_matrix=relationship_matrix,
                 dialogue_window=dialogue_window,
+                failed_entries=failed_entries,
             )
             if progress_bar is not None:
                 progress_bar.update(1)
         finally:
             queue.task_done()
+
+
+def _load_existing_details(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("translation details JSON must contain a list of objects")
+    return data
+
+
+def _apply_recovered_pairs(lines: list[str], recovered_pairs: list[tuple[str, str]]) -> None:
+    for original, translated in recovered_pairs:
+        escaped_original = postprocess_text(original, for_json=False)
+        escaped_translated = postprocess_text(translated, for_json=False)
+        prefix = f"{escaped_original}="
+        for idx, line in enumerate(lines):
+            if line.startswith(prefix):
+                lines[idx] = prefix + escaped_translated
+                break
+        else:
+            lines.append(prefix + escaped_translated)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -255,6 +289,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Number of preceding dialogue turns in context window (overrides [run].dialogue_window)",
     )
     parser.add_argument(
+        "--retry-failed",
+        default=None,
+        help="Path to a failed_entries.json report; reprocess only failed entries atomically",
+    )
+    parser.add_argument(
         "--provider",
         default=None,
         help="Override primary provider for the selected task",
@@ -315,6 +354,19 @@ async def main_async(argv: list[str] | None = None) -> None:
         parser.error("--mode is required. Please specify it via command-line or config.toml.")
     if mode == "improve" and not raw_dir_arg:
         parser.error("--raw-dir is required for --mode=improve")
+
+    retry_failed_path: Path | None = None
+    failed_records: list[dict[str, Any]] = []
+    if args.retry_failed:
+        if mode == "glossary":
+            parser.error("--retry-failed is not supported in glossary mode.")
+        retry_failed_path = Path(args.retry_failed)
+        if not retry_failed_path.is_file():
+            parser.error(f"Failed entries report not found: {retry_failed_path}")
+        try:
+            failed_records = load_failed_entries_report(retry_failed_path)
+        except (OSError, ValueError) as exc:
+            parser.error(f"Invalid failed entries report '{retry_failed_path}': {exc}")
     if old_dir and old_file:
         parser.error("Provide either --old-dir or --old-file for caching, not both.")
     if dialogue_window < 0:
@@ -350,8 +402,9 @@ async def main_async(argv: list[str] | None = None) -> None:
     if not routes:
         parser.error(f"No routes configured for task '{route_task}'.")
 
+    retry_failed_active = retry_failed_path is not None
     auto_sync_active = mode == "glossary" or (
-        run_cfg.auto_sync_glossary and not args.no_auto_glossary
+        not retry_failed_active and run_cfg.auto_sync_glossary and not args.no_auto_glossary
     )
     glossary_task = (
         "improve_glossary"
@@ -404,6 +457,11 @@ async def main_async(argv: list[str] | None = None) -> None:
         logger.info(f"Output directories: {base_output_dir}/(json, details, pairs)")
         if raw_dir:
             logger.info(f"Improve mode raw translations directory: {raw_dir}")
+        if retry_failed_active and retry_failed_path is not None:
+            logger.info(
+                f"Retrying {len(failed_records)} failed entries from report: {retry_failed_path} "
+                "(pre-flight glossary sync skipped)"
+            )
     if glossary_file:
         logger.info(f"Using glossary file: {glossary_file}")
     else:
@@ -542,6 +600,73 @@ async def main_async(argv: list[str] | None = None) -> None:
     if translation_cache:
         logger.info(f"Loaded {len(translation_cache)} old translation pairs for cache.")
 
+    if retry_failed_active and retry_failed_path is not None:
+        details_file = details_output_dir / "translation_details.json"
+        pairs_file = pairs_output_dir / "translation_pairs.txt"
+        try:
+            existing_details = _load_existing_details(details_file)
+        except (OSError, ValueError) as exc:
+            logger.error(f"Could not safely load existing details file '{details_file}': {exc}")
+            return
+        existing_pairs_lines: list[str] = []
+        if pairs_file.is_file():
+            try:
+                existing_pairs_lines = pairs_file.read_text(encoding="utf-8").splitlines()
+            except OSError as exc:
+                logger.error(f"Could not safely load existing pairs file '{pairs_file}': {exc}")
+                return
+
+        retry_stats = {
+            "from_cache": 0,
+            "from_glossary": 0,
+            "special_chars": 0,
+            "empty": 0,
+            "from_pairs": 0,
+            "failed": 0,
+            "validation_warnings": 0,
+            "validation_retries": 0,
+            "validation_failures": 0,
+        }
+        still_failed, recovered_pairs = await retry_failed_entries(
+            failed_records=failed_records,
+            input_dir=json_dir,
+            json_output_dir=json_output_dir,
+            engine=engine,
+            mode=mode,
+            raw_dir=raw_dir,
+            glossary_text=glossary_text,
+            translation_cache=translation_cache,
+            all_data_dict=existing_details,
+            run_stats=retry_stats,
+            max_concurrent=routes[0].max_concurrent,
+            override_provider=args.provider,
+            override_tier=args.tier,
+            override_model=args.model,
+            flowchart=flowchart,
+            relationship_matrix=relationship_matrix,
+            dialogue_window=dialogue_window,
+        )
+        await async_atomic_write_json(details_file, existing_details, indent=2)
+        _apply_recovered_pairs(existing_pairs_lines, recovered_pairs)
+        await async_atomic_write_text(pairs_file, "\n".join(existing_pairs_lines))
+        report_written = await write_failed_entries_report(retry_failed_path, still_failed, mode)
+        recovered_count = max(len(failed_records) - len(still_failed), 0)
+        logger.info(
+            f"Retry failed entries completed: recovered={recovered_count}, "
+            f"still_failed={len(still_failed)}, "
+            f"validation_warnings={retry_stats['validation_warnings']}, "
+            f"validation_retries={retry_stats['validation_retries']}, "
+            f"validation_failures={retry_stats['validation_failures']}"
+        )
+        if report_written:
+            logger.info(
+                f"Failed entries report updated: {retry_failed_path} "
+                f"({len(still_failed)} remaining)"
+            )
+        else:
+            logger.info(f"Failed entries report cleared: {retry_failed_path}")
+        return
+
     # --- File Processing Pipeline ---
     all_data_dict: list[dict[str, Any]] = []
     translation_pairs: OrderedDict[str, str] = OrderedDict()
@@ -559,6 +684,7 @@ async def main_async(argv: list[str] | None = None) -> None:
     file_paths = sorted(json_dir.glob("*.json"))
     total_files = len(file_paths)
     logger.info(f"Total files to process: {total_files}")
+    failed_entries: list[dict[str, Any]] = []
 
     queue: asyncio.Queue = asyncio.Queue()
     semaphore = asyncio.Semaphore(run_cfg.max_concurrent_file_opens)
@@ -589,6 +715,7 @@ async def main_async(argv: list[str] | None = None) -> None:
                 flowchart=flowchart,
                 relationship_matrix=relationship_matrix,
                 dialogue_window=dialogue_window,
+                failed_entries=failed_entries,
             )
         )
 
@@ -610,6 +737,20 @@ async def main_async(argv: list[str] | None = None) -> None:
         ),
     )
 
+    failed_report_path = base_output_dir / FAILED_ENTRIES_FILENAME
+    try:
+        report_written = await write_failed_entries_report(failed_report_path, failed_entries, mode)
+    except OSError as exc:
+        logger.error(f"Could not write failed entries report '{failed_report_path}': {exc}")
+        report_written = False
+    else:
+        if report_written:
+            logger.info(
+                f"Failed entries report: {failed_report_path} ({len(failed_entries)} entries)"
+            )
+        else:
+            logger.info("No failed entries; no failed_entries.json report remains.")
+
     # --- Final Summary ---
     run_end = time.time()
     logger.run_summary(
@@ -630,6 +771,8 @@ async def main_async(argv: list[str] | None = None) -> None:
     logger.info(f"  - Individual JSON files: {json_output_dir}")
     logger.info(f"  - Translation details: {details_file}")
     logger.info(f"  - Translation pairs: {pairs_file}")
+    if report_written:
+        logger.info(f"  - Failed entries report: {failed_report_path}")
 
 
 def main(argv: list[str] | None = None) -> None:

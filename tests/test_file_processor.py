@@ -16,7 +16,15 @@ from src.config import (
     TierConfig,
     ValidationConfig,
 )
-from src.file_processor import _process_and_store_results, process_entry, process_json_file
+from src.file_processor import (
+    FAILED_ENTRIES_FILENAME,
+    _process_and_store_results,
+    load_failed_entries_report,
+    process_entry,
+    process_json_file,
+    retry_failed_entries,
+    write_failed_entries_report,
+)
 from src.logger import TranslationLogger
 from src.main import build_parser, file_producer, main_async
 from src.translator import TranslationEngine, TranslationResult
@@ -65,6 +73,48 @@ def _make_local_engine(
 
 def _make_response(content: str) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+def _write_cli_test_config(tmp_path: Path) -> Path:
+    config_path = tmp_path / "test_config.toml"
+    config_path.write_text(
+        """[run]
+mode = "translate"
+input_dir = "unused_input"
+output_dir = "unused_output"
+glossary_dir = "unused_glossary"
+auto_sync_glossary = false
+max_concurrent_file_opens = 4
+
+[providers.local]
+default_api_key = "test-key"
+timeout = 10.0
+
+[providers.local.tiers.t]
+max_concurrent = 1
+rate_limit_delay = 0.0
+quota_cooldown = 0.0
+max_retries = 1
+
+[providers.local.models.m]
+model_id = "openai/test-model"
+temperature = 0.0
+max_tokens = 100
+
+[tasks.translate]
+primary = { provider = "local", tier = "t", model = "m" }
+max_global_retries = 0
+
+[tasks.improve]
+primary = { provider = "local", tier = "t", model = "m" }
+max_global_retries = 0
+
+[validation]
+enabled = true
+""",
+        encoding="utf-8",
+    )
+    return config_path
 
 
 async def test_multiline_cache_hit_preserves_newlines_and_skips_duplicate_llm_call(
@@ -955,3 +1005,550 @@ async def test_process_json_file_atomic_write_preserves_existing_output_on_failu
     assert output_path.read_text(encoding="utf-8") == sentinel
     assert all_data_dict == []
     assert [p for p in json_output_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+async def test_process_entry_failure_record_includes_route_mode_task_and_index() -> None:
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(
+            text="原文{title}",
+            succeeded=False,
+            error="local.t.m: hard validation failed: missing_tokens=['{title}']",
+            validation_warnings=["Missing required tokens: ['{title}']"],
+            validation_outcome="hard_failed",
+            validation_retries=2,
+            last_route="local.t.m",
+        )
+    )
+    failed_entries: list[dict] = []
+
+    result = await process_entry(
+        entry={"Name": "Story/Fail", "Text": "原文{title}"},
+        translate_pairs={},
+        engine=engine,
+        mode="translate",
+        prompt_data={"prompt": "PROMPT"},
+        failed_entries=failed_entries,
+        file_name="story.json",
+        entry_index=3,
+    )
+
+    assert result == {"Name": "Story/Fail", "Text": "原文{title}"}
+    assert failed_entries == [
+        {
+            "File": "story.json",
+            "Index": 3,
+            "Name": "Story/Fail",
+            "Original": "原文{title}",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "local.t.m",
+            "Error": "local.t.m: hard validation failed: missing_tokens=['{title}']",
+            "ValidationOutcome": "hard_failed",
+            "ValidationRetries": 2,
+            "ValidationWarnings": ["Missing required tokens: ['{title}']"],
+        }
+    ]
+
+
+async def test_failed_entries_report_round_trip_validation_and_clear(tmp_path: Path) -> None:
+    report_path = tmp_path / FAILED_ENTRIES_FILENAME
+    records = [
+        {
+            "File": "sample.json",
+            "Index": 1,
+            "Name": "UI/Fail",
+            "Original": "重试",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "local.t.m",
+            "Error": "boom",
+            "ValidationOutcome": "not_run",
+            "ValidationRetries": 0,
+            "ValidationWarnings": [],
+        }
+    ]
+
+    assert await write_failed_entries_report(report_path, records, "translate") is True
+    report_data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report_data == {
+        "Mode": "translate",
+        "FailedCount": 1,
+        "Entries": records,
+    }
+    assert [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+    assert load_failed_entries_report(report_path) == records
+
+    # Top-level list reports are also accepted.
+    report_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    assert load_failed_entries_report(report_path) == records
+
+    # Malformed reports fail validation clearly.
+    report_path.write_text(json.dumps([{"Name": "UI/Fail"}]), encoding="utf-8")
+    with pytest.raises(ValueError, match="File, Name, and Original"):
+        load_failed_entries_report(report_path)
+
+    assert await write_failed_entries_report(report_path, [], "translate") is False
+    assert not report_path.exists()
+
+
+async def test_retry_failed_entries_recovers_only_failed_and_preserves_success(
+    tmp_path: Path,
+) -> None:
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out" / "json"
+    input_dir.mkdir()
+    output_dir.mkdir(parents=True)
+
+    input_data = {
+        "Language": "ChineseSimplified",
+        "entries": {
+            "Array": [
+                {"Name": "UI/Ok", "Text": "确认"},
+                {"Name": "UI/Fail", "Text": "重试"},
+                {"Name": "UI/Other", "Text": "取消"},
+            ]
+        },
+    }
+    (input_dir / "sample.json").write_text(
+        json.dumps(input_data, ensure_ascii=False), encoding="utf-8"
+    )
+    output_data = {
+        "Language": "ChineseSimplified",
+        "entries": {
+            "Array": [
+                {"Name": "UI/Ok", "Text": "Xác nhận (giữ nguyên)"},
+                {"Name": "UI/Fail", "Text": "重试"},
+                {"Name": "UI/Other", "Text": "Hủy (giữ nguyên)"},
+            ]
+        },
+    }
+    output_path = output_dir / "sample.json"
+    output_path.write_text(json.dumps(output_data, ensure_ascii=False), encoding="utf-8")
+
+    details = [
+        {
+            "Name": "UI/Ok",
+            "Original": "确认",
+            "Raw": None,
+            "Translated": "Xác nhận (giữ nguyên)",
+        },
+        {"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "重试"},
+        {
+            "Name": "UI/Other",
+            "Original": "取消",
+            "Raw": None,
+            "Translated": "Hủy (giữ nguyên)",
+        },
+    ]
+    failed_records = [
+        {
+            "File": "sample.json",
+            "Index": 1,
+            "Name": "UI/Fail",
+            "Original": "重试",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "old.route",
+            "Error": "old error",
+            "ValidationOutcome": "not_run",
+            "ValidationRetries": 0,
+            "ValidationWarnings": [],
+        }
+    ]
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(text="Thử lại", succeeded=True, route_used="local.t.m")
+    )
+    run_stats = {
+        "from_cache": 0,
+        "from_glossary": 0,
+        "special_chars": 0,
+        "empty": 0,
+        "from_pairs": 0,
+        "failed": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+    }
+
+    still_failed, recovered_pairs = await retry_failed_entries(
+        failed_records=failed_records,
+        input_dir=input_dir,
+        json_output_dir=output_dir,
+        engine=engine,
+        mode="translate",
+        all_data_dict=details,
+        run_stats=run_stats,
+        max_concurrent=1,
+    )
+
+    assert still_failed == []
+    assert recovered_pairs == [("重试", "Thử lại")]
+    engine.translate_text.assert_awaited_once()
+    call_kwargs = engine.translate_text.await_args.kwargs
+    assert call_kwargs["text"] == "重试"
+    assert call_kwargs["name"] == "UI/Fail"
+    assert run_stats["failed"] == 0
+
+    updated_output = json.loads(output_path.read_text(encoding="utf-8"))
+    assert updated_output["entries"]["Array"] == [
+        {"Name": "UI/Ok", "Text": "Xác nhận (giữ nguyên)"},
+        {"Name": "UI/Fail", "Text": "Thử lại"},
+        {"Name": "UI/Other", "Text": "Hủy (giữ nguyên)"},
+    ]
+    assert details == [
+        {
+            "Name": "UI/Ok",
+            "Original": "确认",
+            "Raw": None,
+            "Translated": "Xác nhận (giữ nguyên)",
+        },
+        {"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "Thử lại"},
+        {
+            "Name": "UI/Other",
+            "Original": "取消",
+            "Raw": None,
+            "Translated": "Hủy (giữ nguyên)",
+        },
+    ]
+    assert [p for p in output_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+async def test_retry_failed_entries_exhausted_failures_remain_uncached_and_recorded(
+    tmp_path: Path,
+) -> None:
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out" / "json"
+    input_dir.mkdir()
+    output_dir.mkdir(parents=True)
+    input_data = {
+        "Language": "ChineseSimplified",
+        "entries": [{"Name": "UI/Fail", "Text": "重试"}],
+    }
+    (input_dir / "sample.json").write_text(
+        json.dumps(input_data, ensure_ascii=False), encoding="utf-8"
+    )
+    output_path = output_dir / "sample.json"
+    output_text = json.dumps(
+        {"Language": "ChineseSimplified", "entries": [{"Name": "UI/Fail", "Text": "重试"}]},
+        ensure_ascii=False,
+        indent=2,
+    )
+    output_path.write_text(output_text, encoding="utf-8")
+    details = [{"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "重试"}]
+
+    engine = MagicMock()
+    engine.translate_text = AsyncMock(
+        return_value=TranslationResult(
+            text="重试",
+            succeeded=False,
+            error="local.t.m: hard validation failed: lingering_cjk",
+            validation_warnings=["Contains 2 untranslated Chinese characters"],
+            validation_outcome="hard_failed",
+            validation_retries=1,
+            last_route="local.t.m",
+        )
+    )
+    run_stats = {
+        "from_cache": 0,
+        "from_glossary": 0,
+        "special_chars": 0,
+        "empty": 0,
+        "from_pairs": 0,
+        "failed": 0,
+        "validation_warnings": 0,
+        "validation_retries": 0,
+        "validation_failures": 0,
+    }
+    failed_records = [
+        {
+            "File": "sample.json",
+            "Index": 0,
+            "Name": "UI/Fail",
+            "Original": "重试",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "old.route",
+            "Error": "old error",
+            "ValidationOutcome": "not_run",
+            "ValidationRetries": 0,
+            "ValidationWarnings": [],
+        }
+    ]
+
+    still_failed, recovered_pairs = await retry_failed_entries(
+        failed_records=failed_records,
+        input_dir=input_dir,
+        json_output_dir=output_dir,
+        engine=engine,
+        mode="translate",
+        all_data_dict=details,
+        run_stats=run_stats,
+        max_concurrent=1,
+    )
+
+    assert recovered_pairs == []
+    assert output_path.read_text(encoding="utf-8") == output_text
+    assert details == [{"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "重试"}]
+    assert still_failed == [
+        {
+            "File": "sample.json",
+            "Index": 0,
+            "Name": "UI/Fail",
+            "Original": "重试",
+            "Mode": "translate",
+            "Task": "translate",
+            "Route": "local.t.m",
+            "Error": "local.t.m: hard validation failed: lingering_cjk",
+            "ValidationOutcome": "hard_failed",
+            "ValidationRetries": 1,
+            "ValidationWarnings": ["Contains 2 untranslated Chinese characters"],
+        }
+    ]
+    assert run_stats["failed"] == 1
+    assert run_stats["validation_failures"] == 1
+    assert run_stats["validation_retries"] == 1
+
+    # Failed retry is not cached: a second retry invokes the engine again and stays failed.
+    still_failed_again, recovered_again = await retry_failed_entries(
+        failed_records=still_failed,
+        input_dir=input_dir,
+        json_output_dir=output_dir,
+        engine=engine,
+        mode="translate",
+        all_data_dict=details,
+        run_stats=run_stats,
+        max_concurrent=1,
+    )
+    assert engine.translate_text.await_count == 2
+    assert recovered_again == []
+    assert len(still_failed_again) == 1
+
+
+async def test_main_cli_retry_failed_flag_and_invalid_report_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser = build_parser()
+    parsed = parser.parse_args(["--retry-failed", "failed_entries.json"])
+    assert parsed.retry_failed == "failed_entries.json"
+
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {"Language": "ChineseSimplified", "entries": [{"Name": "UI/A", "Text": "确认"}]},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-id",
+                str(input_dir),
+                "--retry-failed",
+                str(tmp_path / "missing_failed_entries.json"),
+            ]
+        )
+    assert not (tmp_path / "logs").exists()
+
+    malformed_report = tmp_path / "bad_failed_entries.json"
+    malformed_report.write_text(json.dumps([{"Name": "UI/A"}]), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-id",
+                str(input_dir),
+                "--retry-failed",
+                str(malformed_report),
+            ]
+        )
+    assert not (tmp_path / "logs").exists()
+
+
+async def test_main_retry_failed_updates_outputs_atomically_and_clears_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": {
+                    "Array": [
+                        {"Name": "UI/Ok", "Text": "确认"},
+                        {"Name": "UI/Fail", "Text": "重试"},
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    json_dir = output_dir / "json"
+    details_dir = output_dir / "details"
+    pairs_dir = output_dir / "pairs"
+    for directory in (json_dir, details_dir, pairs_dir):
+        directory.mkdir(parents=True)
+    (json_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": {
+                    "Array": [
+                        {"Name": "UI/Ok", "Text": "Bản dịch cũ"},
+                        {"Name": "UI/Fail", "Text": "重试"},
+                    ]
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    details_path = details_dir / "translation_details.json"
+    details_path.write_text(
+        json.dumps(
+            [
+                {"Name": "UI/Ok", "Original": "确认", "Raw": None, "Translated": "Bản dịch cũ"},
+                {"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "重试"},
+            ],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    pairs_path = pairs_dir / "translation_pairs.txt"
+    pairs_path.write_text("确认=Bản dịch cũ\n其他=Khác", encoding="utf-8")
+    report_path = output_dir / FAILED_ENTRIES_FILENAME
+    report_path.write_text(
+        json.dumps(
+            {
+                "Mode": "translate",
+                "FailedCount": 1,
+                "Entries": [
+                    {
+                        "File": "sample.json",
+                        "Index": 1,
+                        "Name": "UI/Fail",
+                        "Original": "重试",
+                        "Mode": "translate",
+                        "Task": "translate",
+                        "Route": "old.route",
+                        "Error": "old error",
+                        "ValidationOutcome": "not_run",
+                        "ValidationRetries": 0,
+                        "ValidationWarnings": [],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    mock_completion = AsyncMock(return_value=_make_response("Thử lại"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+    monkeypatch.chdir(tmp_path)
+
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(output_dir),
+            "--retry-failed",
+            str(report_path),
+        ]
+    )
+
+    assert mock_completion.await_count == 1
+    output_data = json.loads((json_dir / "sample.json").read_text(encoding="utf-8"))
+    assert output_data["entries"]["Array"] == [
+        {"Name": "UI/Ok", "Text": "Bản dịch cũ"},
+        {"Name": "UI/Fail", "Text": "Thử lại"},
+    ]
+    assert json.loads(details_path.read_text(encoding="utf-8")) == [
+        {"Name": "UI/Ok", "Original": "确认", "Raw": None, "Translated": "Bản dịch cũ"},
+        {"Name": "UI/Fail", "Original": "重试", "Raw": None, "Translated": "Thử lại"},
+    ]
+    assert pairs_path.read_text(encoding="utf-8").splitlines() == [
+        "确认=Bản dịch cũ",
+        "其他=Khác",
+        "重试=Thử lại",
+    ]
+    assert not report_path.exists()
+    assert [p for p in json_dir.iterdir() if p.name.endswith(".tmp")] == []
+
+
+async def test_main_normal_run_writes_failed_report_and_clears_after_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _write_cli_test_config(tmp_path)
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {"Language": "ChineseSimplified", "entries": [{"Name": "UI/Fail", "Text": "重试"}]},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    output_dir.mkdir()
+    report_path = output_dir / FAILED_ENTRIES_FILENAME
+    report_path.write_text('{"stale": true}', encoding="utf-8")
+
+    failing_completion = AsyncMock(side_effect=RuntimeError("network down"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", failing_completion)
+    monkeypatch.chdir(tmp_path)
+
+    await main_async(["-c", str(config_path), "-id", str(input_dir), "-od", str(output_dir)])
+
+    assert failing_completion.await_count == 1
+    report_data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report_data["Mode"] == "translate"
+    assert report_data["FailedCount"] == 1
+    assert len(report_data["Entries"]) == 1
+    record = report_data["Entries"][0]
+    assert record["File"] == "sample.json"
+    assert record["Index"] == 0
+    assert record["Name"] == "UI/Fail"
+    assert record["Original"] == "重试"
+    assert record["Mode"] == "translate"
+    assert record["Task"] == "translate"
+    assert record["Route"] == "local.t.m"
+    assert "network down" in record["Error"]
+    assert record["ValidationOutcome"] == "not_run"
+    assert record["ValidationRetries"] == 0
+    assert record["ValidationWarnings"] == []
+
+    # Failed output keeps original text and is never written into translation_pairs.txt.
+    output_data = json.loads((output_dir / "json" / "sample.json").read_text(encoding="utf-8"))
+    assert output_data["entries"] == [{"Name": "UI/Fail", "Text": "重试"}]
+    assert (output_dir / "pairs" / "translation_pairs.txt").read_text(encoding="utf-8") == ""
+
+    # A subsequent clean run clears the stale failure report.
+    success_completion = AsyncMock(return_value=_make_response("Thử lại"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", success_completion)
+    await main_async(["-c", str(config_path), "-id", str(input_dir), "-od", str(output_dir)])
+    assert success_completion.await_count == 1
+    assert not report_path.exists()
+    output_data = json.loads((output_dir / "json" / "sample.json").read_text(encoding="utf-8"))
+    assert output_data["entries"] == [{"Name": "UI/Fail", "Text": "Thử lại"}]
