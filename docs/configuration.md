@@ -153,6 +153,20 @@ Maps logical tasks (`translate`, `improve`, `improve_glossary`, or custom tasks 
 
 Each `RouteRef` contains `{ provider = "...", tier = "...", model = "..." }`.
 
+#### Category-Aware Task Routing (`translate` / `improve`)
+
+When `lom-translate` runs in `translate` or `improve` mode, each entry is classified before task/route resolution:
+
+| Category | Entry criteria | Optional category task | Fallback task |
+| --- | --- | --- | --- |
+| `story` | `Name` starts with `Story/`, or the prepared prompt data carries `story_context_header` / `script_id` (flowchart-mapped dialogue) | `[tasks.translate_story]` or `[tasks.improve_story]` | `[tasks.translate]` / `[tasks.improve]` |
+| `ui` | All other entries (`UI`, `LegendInfo`, items/skills, short non-story labels) | `[tasks.translate_ui]` or `[tasks.improve_ui]` | `[tasks.translate]` / `[tasks.improve]` |
+
+- Category task profiles use the same `TaskConfig` schema (`primary`, `fallbacks`, `max_global_retries`, optional `temperature`/`max_tokens`) and are validated by `_validate_all_task_routes()` like every other task.
+- Optional category tasks are resolved via `AppConfig.resolve_task_for_category(mode, category)` (`story`/`ui` only). When a category task is not configured, that category transparently falls back to the default mode task, so existing configs and cache/flowchart behavior work unchanged.
+- CLI route overrides (`--provider`, `--tier`, `--model`) are validated at startup against every active category task (`translate`, `translate_story`, `translate_ui` or improve equivalents) and then applied to the selected category task's primary route for each entry.
+- `glossary` mode is unaffected: it continues to use `improve_glossary` (falling back to `translate`) without category routing. `config.toml.template` includes commented examples for the optional category task profiles.
+
 ---
 
 ### 4. `[validation]` (`ValidationConfig`)
@@ -251,6 +265,7 @@ Passing any subset of `--provider`, `--tier`, and `--model` to `lom-translate`, 
 1. Unspecified fields inherit from `task.primary` (for example, passing only `--tier paid` keeps `task.primary.provider` and `task.primary.model`).
 2. The merged `RouteRef` is validated against `providers`, `tiers`, `models`, and `allowed_tiers` (raising a CLI error immediately if invalid, such as pairing `--provider gemini` with a `local_openai` tier/model without also overriding `--tier` and `--model`).
 3. The overridden route is placed first, followed by all configured `fallbacks` with exact duplicates `(provider, tier, model)` deduplicated.
+4. In `translate`/`improve` modes the override is resolved against the category task selected for each entry (`translate_story`, `translate_ui`, or fallback `translate`; likewise for `improve`), and startup validation checks the override against every active configured category task before `logs/` is created.
 
 ---
 
@@ -271,6 +286,8 @@ All three built-in tasks are configured **local-first** with cloud fallbacks (`m
 - **`[tasks.translate]`**: `local_openai.local.qwen3-14b` -> `gemini.free.gemma-3-27b` -> `gemini.free.gemini-2.5-flash` -> `openrouter.free.deepseek-v3`
 - **`[tasks.improve]`**: `local_openai.local.qwen3-14b` -> `gemini.free.gemini-2.5-flash` -> `gemini.free.gemma-3-27b` -> `openrouter.free.deepseek-v3`
 - **`[tasks.improve_glossary]`**: `local_openai.local.qwen3-14b` -> `gemini.free.gemini-2.5-flash` -> `openrouter.free.deepseek-v3`
+
+Optional category profiles (`[tasks.translate_story]`, `[tasks.translate_ui]`, `[tasks.improve_story]`, `[tasks.improve_ui]`) are provided as commented examples in `config.toml.template`; leaving them unconfigured falls back to the default tasks above.
 
 ---
 

@@ -1,6 +1,6 @@
 # v2 Refactor Plan & Live Stage Tracker
 
-> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), Stage 5 (`M3.1`), and Stage 6 (`M3.2`) are complete; Stage 7 (`M3.3`) is next. Stages 7–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
+> **Status:** Milestones 0 (Stages 0a–0b), Milestone 1 (Stages 1–2), Milestone 2 (Stages 3–4), and Stage 5 (`M3.1`) through Stage 7 (`M3.3`) are complete; Stage 8 (`M3.4`) is next. Stages 8–9 are **planned and not implemented**. Nothing below is considered implemented until code, tests, and `docs/` updates land together in the same commit. Current implemented behavior remains documented in [`features.md`](./features.md), [`architecture.md`](./architecture.md), and [`modules.md`](./modules.md).
 
 This document is the **single source of truth for the v2 refactor across coding sessions**. It turns the complementary work from the earlier `origin/refactor/v2` branch (`873aa15`) and the repository research reports into ordered, independently committable stages on top of the **v0.2.0** baseline (`main`, commit `e04e0f8`; branch `refactor/v2-next`).
 
@@ -35,10 +35,10 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 | **Stage 3** (`M2.1`) | M2 Performance | Fast glossary matching with Aho-Corasick automaton + cache invalidation & parity tests | **Done** | `32c945d` | 119 collected (11 test modules) | Completed |
 | **Stage 4** (`M2.2`) | M2 Persistence | Shared atomic UTF-8/JSON write helpers + atomic persistence across outputs/glossary/flowchart/matrix | **Done** | `5db50c1` | 124 collected (11 test modules) | Completed |
 | **Stage 5** (`M3.1`) | M3 Workflow | Failed-entries report (`failed_entries.json`) + `--retry-failed` targeted reprocessing | **Done** | `1580c58` | 131 collected (11 test modules) | Completed |
-| **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | **Done** | `HEAD` | 137 collected (11 test modules) | Start **Stage 7 (`M3.3`)** |
-| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | Planned | — | — | Ready (Depends on Stage 0b) |
-| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Blocked on Stages 2 & 7 |
-| **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Blocked on Stages 3, 4 & 7 |
+| **Stage 6** (`M3.2`) | M3 Workflow | Crash-safe incremental checkpoint & `--resume` recovery | **Done** | `5a8ad6c` | 137 collected (11 test modules) | Completed |
+| **Stage 7** (`M3.3`) | M3 Workflow | Category-aware task routing (`Story/` vs UI/LegendInfo/short labels) with fallback to default tasks | **Done** | `HEAD` | 141 collected (11 test modules) | Start **Stage 8 (`M3.4`)** |
+| **Stage 8** (`M3.4`) | M3 Workflow | Multi-entry batching for short non-story strings with per-item validation & single-entry fallback | Planned | — | — | Ready (Depends on Stages 2 & 7) |
+| **Stage 9** (`M3.5`) | M3 Workflow | `--dry-run` preview + side-by-side HTML/CSV proofreading diff export (`tool/export_diff.py`) | Planned | — | — | Ready (Depends on Stages 3, 4 & 7) |
 
 > **Stage 1 handoff note:** Standalone `src/validation.py` (822 lines) and `tests/test_validation.py` (23 test functions / 31 collected tests) are complete; total suite is 100 collected tests across 11 modules. Stage 2 starts from a clean tree after this commit (`d04ae89` docs baseline) and should wire these validators into `config.py`, `translator.py`, and `file_processor.py`.
 >
@@ -51,6 +51,8 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 > **Stage 5 handoff note:** Failed entries are collected in `process_entry()` with `File`, optional `Index`, `Name`, `Original`, `Mode`, `Task`, `Route` (`route_used` then `last_route` fallback), `Error`, `ValidationOutcome`, `ValidationRetries`, and `ValidationWarnings`. Normal runs atomically write `<output_dir>/failed_entries.json` (`Mode`/`FailedCount`/`Entries`) only when failures exist and unlink stale reports on clean completion. `--retry-failed <path>` validates reports before creating `logs/` (object with `Entries`/`entries`/`FailedEntries` or top-level list; requires `File`/`Name`/`Original`; rejected in `glossary` mode), skips pre-flight glossary sync, and reprocesses only matched records grouped by source file with `Index` + `Name` + stripped `Original` matching (scan fallback), preserving flowchart order and dialogue windows. Recovered entries atomically update only touched per-file JSONs (successful entries/order preserved), matching `translation_details.json` records, and `translation_pairs.txt` lines (replace/append escaped non-contextual pairs, preserve successful lines); the report is rewritten in place or removed when empty. Exhausted/missing/unmatched retries stay uncached and recorded with refreshed errors. Suite is 131 collected tests (115 test functions across 11 modules); Stage 6 (`M3.2`) starts from a clean tree.
 >
 > **Stage 6 handoff note:** `RunConfig` adds `checkpoint_file` (`None` -> `<output_dir>/state/checkpoint.json`), `checkpoint_interval >= 1` (`10`), and `resume` (`False`); CLI adds `--resume` and `--checkpoint-file` (rejected in `glossary` mode; explicit `--resume` cannot combine with `--retry-failed`). `src/file_processor.py` adds `CHECKPOINT_FILENAME`, `CHECKPOINT_VERSION = 1`, `load_checkpoint_state()`, and `CheckpointManager`, persisting atomic JSON with `Files.<file>.Completed`, `Entries.<index>.{Name, Original, Translated, Contextual}`, `Cache.Shared`, and per-file `Cache.Contextual` (`{Name}::{Original}`). Completed files/entries are skipped on resume without prompt prep or LLM calls; completed entries in partial files repopulate `translated_by_key` so later story lines keep live dialogue windows. Failed entries are never recorded/cached, failed files remain `Completed=false` and set `has_errors`, and checkpoints flush per file and per `checkpoint_interval` entries; `main_async` clears only on clean completion and retains on errors/failures. Missing/corrupt/version/mode-mismatched checkpoints warn and start fresh; existing checkpoints are ignored/overwritten without `--resume`. Suite is 137 collected tests (121 test functions across 11 modules); Stage 7 (`M3.3`) starts from a clean tree.
+>
+> **Stage 7 handoff note:** `src/config.py` adds `ROUTING_CATEGORIES = ("story", "ui")` plus `AppConfig.resolve_task_for_category(mode, category)` (optional `<mode>_<category>` task, falling back to `<mode>`) and `resolve_category_routes()`. `src/file_processor.py` adds `classify_entry_category()` (`Story/` prefix or prompt `story_context_header`/`script_id` -> `story`; all other entries -> `ui`) and `resolve_entry_task_name()`; `process_entry()` uses explicit `task_name` when supplied, otherwise resolves category tasks, and `process_json_file()`/`retry_failed_entries()` omit the fixed mode task so both paths route per entry while preserving cache isolation, script order, and dialogue windows. `src/main.py` resolves and validates CLI route overrides for the default task plus all active configured category tasks before logging and logs the category-to-task mapping; `config.toml.template` documents commented `translate_story`/`translate_ui`/`improve_story`/`improve_ui` examples. Suite is 141 collected tests (125 test functions across 11 modules); Stage 8 (`M3.4`) starts from a clean tree.
 
 ---
 
@@ -218,7 +220,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 6 Complete; Stages 7–9 Planned)*
+### Milestone 3 — Reliability, Throughput & Workflow UX *(In Progress — Stage 7 Complete; Stages 8–9 Planned)*
 
 #### Stage 5 (`M3.1`) — Failed-Entries Report & `--retry-failed` Workflow *(Done — `1580c58`)*
 
@@ -241,7 +243,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 6 (`M3.2`) — Crash-Safe Incremental Checkpoint & Resume *(Done — `HEAD`)*
+#### Stage 6 (`M3.2`) — Crash-Safe Incremental Checkpoint & Resume *(Done — `5a8ad6c`)*
 
 **Goal:** Let interrupted multi-hour runs resume without duplicate LLM calls.
 
@@ -263,7 +265,7 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 
 ---
 
-#### Stage 7 (`M3.3`) — Category-Aware Task Routing *(Planned)*
+#### Stage 7 (`M3.3`) — Category-Aware Task Routing *(Done — `HEAD`)*
 
 **Goal:** Allow distinct task profiles for story dialogue versus UI/LegendInfo/short labels, falling back seamlessly to existing `translate`/`improve` tasks when unconfigured.
 
@@ -271,16 +273,16 @@ Any coding agent or contributor continuing the v2 refactor must follow this prot
 **Target files:** `src/config.py`, `config.toml.template`, `src/file_processor.py`, `src/main.py`, `tests/`; docs (`docs/configuration.md`, `docs/features.md`, `docs/architecture.md`, `docs/modules.md`, `docs/function-reference.md`, `docs/testing.md`, `docs/changelog.md`, tracker).
 
 **Implementation checklist:**
-- [ ] Classify entries into routing categories (e.g., `Story/` / flowchart-mapped dialogue vs UI/LegendInfo/short non-story strings).
-- [ ] Support optional task profiles (e.g., `[tasks.translate_story]`, `[tasks.translate_ui]`, and improve equivalents) while defaulting missing task names to `[tasks.translate]` / `[tasks.improve]` so existing configs work unchanged.
-- [ ] Preserve cache safety, script-ordered story execution, and route override precedence (`--provider`/`--tier`/`--model`).
+- [x] Classify entries into routing categories (e.g., `Story/` / flowchart-mapped dialogue vs UI/LegendInfo/short non-story strings).
+- [x] Support optional task profiles (e.g., `[tasks.translate_story]`, `[tasks.translate_ui]`, and improve equivalents) while defaulting missing task names to `[tasks.translate]` / `[tasks.improve]` so existing configs work unchanged.
+- [x] Preserve cache safety, script-ordered story execution, and route override precedence (`--provider`/`--tier`/`--model`).
 
 **Acceptance tests & checks:**
-- [ ] Config validation/resolution tests for optional category tasks and fallback to default tasks.
-- [ ] File processor tests prove story vs UI entries select distinct tasks when configured and default tasks when not.
-- [ ] CLI override compatibility tests pass; docs updated.
+- [x] Config validation/resolution tests for optional category tasks and fallback to default tasks.
+- [x] File processor tests prove story vs UI entries select distinct tasks when configured and default tasks when not.
+- [x] CLI override compatibility tests pass; docs updated.
 
-**Handoff notes for next session:** _To be filled on completion._
+**Handoff notes for next session:** `ROUTING_CATEGORIES = ("story", "ui")` and `AppConfig.resolve_task_for_category()`/`resolve_category_routes()` live in `src/config.py`; `classify_entry_category()`/`resolve_entry_task_name()` live in `src/file_processor.py`, where `process_entry()` honors explicit `task_name` first, otherwise selects `<mode>_story`/`<mode>_ui` with fallback to `mode`, and `process_json_file()`/`retry_failed_entries()` leave `task_name` unset so both paths route per entry. `src/main.py` validates CLI overrides against the default task and all configured active category tasks before enabling file logging and logs the category mapping; `glossary` mode remains uncategorized. Optional category profiles are commented in `config.toml.template`. Suite is 141 collected tests (125 test functions across 11 modules); Stage 8 (`M3.4`, multi-entry batching for short non-story strings) starts from a clean tree and should keep story entries out of batches and preserve per-item cache/failure safety.
 
 ---
 

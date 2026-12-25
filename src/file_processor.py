@@ -322,6 +322,42 @@ def _store_by_key(mapping: dict[str, str], key: str, value: str) -> None:
         mapping[variant] = value
 
 
+def classify_entry_category(entry: Any, prompt_data: Any = None) -> str:
+    """Classify an entry for category-aware routing as ``story`` or ``ui``.
+
+    ``Story/`` entries and flowchart-mapped dialogue (carrying story context or
+    a script ID) route as ``story``; UI, LegendInfo, and short non-story
+    strings route as ``ui``.
+    """
+    entry_name = ""
+    if isinstance(entry, dict):
+        entry_name = str(entry.get("Name") or entry.get("key") or "")
+    if entry_name.startswith("Story/"):
+        return "story"
+    if isinstance(prompt_data, dict) and (
+        prompt_data.get("story_context_header") or prompt_data.get("script_id")
+    ):
+        return "story"
+    return "ui"
+
+
+def resolve_entry_task_name(
+    engine: Any,
+    mode: str,
+    entry: Any,
+    prompt_data: Any = None,
+) -> str:
+    """Resolve the task name for an entry using optional category task routing."""
+    category = classify_entry_category(entry, prompt_data)
+    config_obj = getattr(engine, "config", None)
+    resolver = getattr(config_obj, "resolve_task_for_category", None)
+    if callable(resolver):
+        resolved = resolver(mode, category)
+        if isinstance(resolved, str) and resolved:
+            return resolved
+    return mode
+
+
 def _order_script_items(
     items: list[tuple[int, dict[str, Any], dict[str, Any]]],
     script_id: str,
@@ -482,7 +518,7 @@ async def process_entry(
         translate_pairs: In-run cache mapping raw original text to raw translated text.
         engine: TranslationEngine instance used for LLM calls.
         mode: 'translate' for fresh translation or 'improve' for improving existing translations.
-        task_name: Task name in config.toml (defaults to mode).
+        task_name: Explicit task name override in config.toml; when omitted, category-aware routing selects ``<mode>_story`` / ``<mode>_ui`` if configured, falling back to the mode task.
         prompt_data: Pre-prepared prompt data containing context, templates, and optional raw_translation.
         glossary_text: Glossary map from original text to translated text.
         translation_cache: Cache of previously translated text.
@@ -567,7 +603,12 @@ async def process_entry(
 
     # 4. Translate via TranslationEngine
     line_start = time.time()
-    resolved_task = task_name or mode
+    resolved_task = task_name or resolve_entry_task_name(engine, mode, entry, prompt_data)
+    if task_name is None:
+        logger.debug(
+            f"Routing entry '{name}' ({classify_entry_category(entry, prompt_data)}) "
+            f"to task '{resolved_task}' in mode '{mode}'."
+        )
 
     engine_prompt_data: dict[str, Any] | str | None
     if isinstance(prompt_data, dict):
@@ -823,7 +864,6 @@ async def process_json_file(
                     translate_pairs=translation_pairs,
                     engine=engine,
                     mode=mode,
-                    task_name=mode,
                     prompt_data=prompt,
                     glossary_text=glossary_text,
                     translation_cache=translation_cache,
@@ -1329,7 +1369,6 @@ async def _retry_file_entries(
                 translate_pairs=shared_translate_pairs,
                 engine=engine,
                 mode=mode,
-                task_name=mode,
                 prompt_data=prompt,
                 glossary_text=glossary_text,
                 translation_cache=translation_cache,

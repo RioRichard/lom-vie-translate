@@ -11,7 +11,7 @@ from typing import Any
 import aiofiles
 from tqdm.asyncio import tqdm as async_tqdm
 
-from src.config import VALID_MODES, load_config
+from src.config import ROUTING_CATEGORIES, VALID_MODES, ResolvedRoute, load_config
 from src.file_processor import (
     CHECKPOINT_FILENAME,
     FAILED_ENTRIES_FILENAME,
@@ -412,18 +412,31 @@ async def main_async(argv: list[str] | None = None) -> None:
         if mode == "glossary"
         else mode
     )
-    try:
-        routes, _ = config.resolve_task_routes(
-            route_task,
-            provider=args.provider,
-            tier=args.tier,
-            model=args.model,
-        )
-    except ValueError as exc:
-        parser.error(f"Invalid route configuration for task '{route_task}': {exc}")
+    category_tasks: dict[str, str] = {}
+    active_tasks: list[str] = [route_task]
+    if mode in ("translate", "improve"):
+        for category in ROUTING_CATEGORIES:
+            category_task = config.resolve_task_for_category(mode, category)
+            category_tasks[category] = category_task
+            if category_task not in active_tasks:
+                active_tasks.append(category_task)
 
-    if not routes:
-        parser.error(f"No routes configured for task '{route_task}'.")
+    resolved_routes_by_task: dict[str, list[ResolvedRoute]] = {}
+    for task_name in active_tasks:
+        try:
+            task_routes, _ = config.resolve_task_routes(
+                task_name,
+                provider=args.provider,
+                tier=args.tier,
+                model=args.model,
+            )
+        except ValueError as exc:
+            parser.error(f"Invalid route configuration for task '{task_name}': {exc}")
+        if not task_routes:
+            parser.error(f"No routes configured for task '{task_name}'.")
+        resolved_routes_by_task[task_name] = task_routes
+
+    routes = resolved_routes_by_task[route_task]
 
     retry_failed_active = retry_failed_path is not None
     auto_sync_active = mode == "glossary" or (
@@ -476,6 +489,13 @@ async def main_async(argv: list[str] | None = None) -> None:
         logger.info(
             f"Task '{route_task}' routes: {', '.join(route.route_label for route in routes)}"
         )
+        if category_tasks:
+            logger.info(
+                "Category-aware routing: "
+                + ", ".join(
+                    f"{category} -> '{task_name}'" for category, task_name in category_tasks.items()
+                )
+            )
         logger.info(f"Input directory: {json_dir}")
         logger.info(f"Output directories: {base_output_dir}/(json, details, pairs)")
         if raw_dir:

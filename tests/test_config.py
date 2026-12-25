@@ -360,3 +360,52 @@ def test_checkpoint_config_defaults_template_and_constraints() -> None:
 
     with pytest.raises(ValidationError):
         RunConfig(checkpoint_interval=0)
+
+
+def test_category_task_routing_resolution_fallback_overrides_and_validation() -> None:
+    template_cfg = load_config(TEMPLATE_CONFIG, load_env=False)
+    assert "translate_story" not in template_cfg.tasks
+    assert "translate_ui" not in template_cfg.tasks
+    assert template_cfg.resolve_task_for_category("translate", "story") == "translate"
+    assert template_cfg.resolve_task_for_category("translate", "ui") == "translate"
+    assert template_cfg.resolve_task_for_category("improve", "story") == "improve"
+    assert template_cfg.resolve_task_for_category("improve", "ui") == "improve"
+
+    data = _minimal_app_config_data()
+    data["tasks"]["translate_story"] = {
+        "primary": {"provider": "cloud", "tier": "free", "model": "std-model"},
+        "max_global_retries": 1,
+    }
+    data["tasks"]["translate_ui"] = {
+        "primary": {"provider": "local_openai", "tier": "local", "model": "qwen3-14b"},
+        "max_global_retries": 0,
+    }
+    category_cfg = AppConfig.model_validate(data)
+    assert category_cfg.resolve_task_for_category("translate", "story") == "translate_story"
+    assert category_cfg.resolve_task_for_category("translate", "ui") == "translate_ui"
+    # Improve category tasks remain unconfigured, so they fall back independently.
+    assert category_cfg.resolve_task_for_category("improve", "story") == "improve"
+
+    story_routes, story_retries = category_cfg.resolve_category_routes("translate", "story")
+    assert story_retries == 1
+    assert [route.route_label for route in story_routes] == ["cloud.free.std-model"]
+
+    # CLI-style overrides apply to the resolved category task's primary route.
+    overridden, _ = category_cfg.resolve_category_routes(
+        "translate",
+        "story",
+        provider="local_openai",
+        tier="local",
+        model="qwen3-14b",
+    )
+    assert [route.route_label for route in overridden] == ["local_openai.local.qwen3-14b"]
+
+    with pytest.raises(ValueError, match="Unknown routing category"):
+        category_cfg.resolve_task_for_category("translate", "unknown")
+
+    invalid = _minimal_app_config_data()
+    invalid["tasks"]["translate_story"] = {
+        "primary": {"provider": "missing_provider", "tier": "free", "model": "std-model"}
+    }
+    with pytest.raises(ValueError, match="unknown provider"):
+        AppConfig.model_validate(invalid)

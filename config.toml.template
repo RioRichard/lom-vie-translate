@@ -162,3 +162,30 @@ fallbacks = [
     { provider = "openrouter", tier = "free", model = "deepseek-v3" },
 ]
 max_global_retries = 3
+
+# Optional category-aware task profiles (translate/improve modes):
+# - Story/ entries and flowchart-mapped dialogue use <mode>_story.
+# - UI/LegendInfo/short non-story entries use <mode>_ui.
+# Missing category tasks fall back to [tasks.translate] / [tasks.improve].
+#
+# [tasks.translate_story]
+# primary = { provider = "gemini", tier = "free", model = "gemini-2.5-flash" }
+# fallbacks = [
+#     { provider = "local_openai", tier = "local", model = "qwen3-14b" },
+# ]
+# max_global_retries = 3
+#
+# [tasks.translate_ui]
+# primary = { provider = "local_openai", tier = "local", model = "qwen3-14b" }
+# fallbacks = [
+#     { provider = "gemini", tier = "free", model = "gemma-3-27b" },
+# ]
+# max_global_retries = 3
+#
+# [tasks.improve_story]
+# primary = { provider = "gemini", tier = "free", model = "gemini-2.5-flash" }
+# max_global_retries = 3
+#
+# [tasks.improve_ui]
+# primary = { provider = "local_openai", tier = "local", model = "qwen3-14b" }
+# max_global_retries = 3

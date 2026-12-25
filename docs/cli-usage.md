@@ -164,6 +164,15 @@ Refines existing raw translations in `--raw-dir` against Chinese originals in `-
     --model deepseek-v3
 ```
 
+### Category-Aware Task Routing (`translate` / `improve`)
+
+`translate` and `improve` runs classify every entry before resolving its task:
+
+- **Story (`story`)**: entries whose `Name` starts with `Story/`, or flowchart-mapped dialogue carrying story context / `script_id` (including `improve` runs). Uses optional `[tasks.translate_story]` / `[tasks.improve_story]` when configured, otherwise `[tasks.translate]` / `[tasks.improve]`.
+- **UI (`ui`)**: all remaining entries (`UI`, `LegendInfo`, items/skills, and short non-story labels). Uses optional `[tasks.translate_ui]` / `[tasks.improve_ui]` when configured, otherwise `[tasks.translate]` / `[tasks.improve]`.
+
+Missing category task profiles fall back per category to the default task, so existing `config.toml` files behave unchanged. `--provider` / `--tier` / `--model` overrides are validated against every active configured category task before `logs/` is created and applied to whichever task each entry resolves to. Story entries keep script ordering, live dialogue windows, and `{Name}::{Original}` cache isolation. `glossary` mode does not use category routing.
+
 ### Failed-Entries Report & `--retry-failed`
 
 Any `translate` or `improve` run that leaves failed entries atomically writes `<output_dir>/failed_entries.json`:
@@ -247,9 +256,9 @@ Verified directly against `build_parser()` in `src/main.py`:
 | — | `--retry-failed` | `str` | `None` | Path to a `failed_entries.json` report; reprocess only failed entries atomically (`translate`/`improve` only; skips pre-flight glossary sync). |
 | — | `--resume` | flag (`store_true`) | `[run].resume` (`False`) | Resume from the checkpoint file, skipping completed entries/files without LLM calls (`translate`/`improve` only; cannot combine with `--retry-failed`). |
 | — | `--checkpoint-file` | `str` | `[run].checkpoint_file` or `<output_dir>/state/checkpoint.json` | Override checkpoint state path (`translate`/`improve` only). |
-| — | `--provider` | `str` | `task.primary.provider` | Override primary provider for the selected task. |
-| — | `--tier` | `str` | `task.primary.tier` | Override primary tier for the selected task. |
-| — | `--model` | `str` | `task.primary.model` | Override primary model alias for the selected task. |
+| — | `--provider` | `str` | `task.primary.provider` | Override primary provider for the selected task (category task if configured, otherwise the mode task). |
+| — | `--tier` | `str` | `task.primary.tier` | Override primary tier for the selected task (category task if configured, otherwise the mode task). |
+| — | `--model` | `str` | `task.primary.model` | Override primary model alias for the selected task (category task if configured, otherwise the mode task). |
 
 ---
 

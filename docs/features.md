@@ -50,10 +50,12 @@ Built in `src/translator.py` and configured through a validated Pydantic v2 TOML
 
 | Workflow | Entry Point | LLM Task Used | Behavior |
 | --- | --- | --- | --- |
-| **Translate** | `lom-translate -m translate` | `translate` | Translates `ChineseSimplified` JSONs to Vietnamese; runs pre-flight glossary auto-check & sync by default. |
-| **Improve** | `lom-translate -m improve -rd <raw_dir>` | `improve` | Refines existing raw Vietnamese translations against Chinese originals; runs pre-flight glossary auto-check & sync by default. |
+| **Translate** | `lom-translate -m translate` | `translate` (or optional `translate_story` / `translate_ui`) | Translates `ChineseSimplified` JSONs to Vietnamese; runs pre-flight glossary auto-check & sync by default. |
+| **Improve** | `lom-translate -m improve -rd <raw_dir>` | `improve` (or optional `improve_story` / `improve_ui`) | Refines existing raw Vietnamese translations against Chinese originals; runs pre-flight glossary auto-check & sync by default. |
 | **Glossary Sync** | `lom-translate -m glossary` | `improve_glossary` (fallback: `translate`) | Standalone glossary extraction, outdated check, LLM translation of missing terms, and flowchart/matrix `vi_name` sync; exits without creating `output_dir/(json, details, pairs)` and requires no `--old-dir`. |
 | **Glossary Refinement** | `lom-improve-glossary` | `improve_glossary` | Asynchronously refines every entry of an existing glossary JSON using `build_translation_prompt`, writing `improved_glossary_prompts_<stem>.json` (`Name`, `Original`, `RawTranslated`, `Translated`). |
+
+Per-entry category routing selects `[tasks.translate_story]` / `[tasks.improve_story]` for `Story/` and flowchart-mapped dialogue, `[tasks.translate_ui]` / `[tasks.improve_ui]` for UI, `LegendInfo`, items/skills, and short non-story labels, and falls back to `[tasks.translate]` / `[tasks.improve]` when those optional tasks are absent.
 
 ---
 
@@ -139,6 +141,12 @@ Every `translate`/`improve` run produces:
 - **Flush & Failure Semantics**: Flushes atomically after every completed file and every `checkpoint_interval` (default `10`) completed entries (`--resume`/`[run].resume`). Failed entries are never recorded or cached; a file with any failure stays `Completed=false` while preserving successful entry records, and the checkpoint is retained after any file error or failure. Clean completion removes the checkpoint. Missing, corrupt, version-mismatched, or mode-mismatched checkpoints log a warning and start fresh; without `--resume` an existing checkpoint is ignored and overwritten.
 - **Resume Behavior**: `--resume` seeds safe caches, skips fully completed files without prompt preparation or LLM calls, reuses completed entries (by index + `Name` + stripped `Original`) in partial files while reconstructing flowchart ordering and live dialogue windows for remaining lines, and retries failed/unprocessed entries. `--resume`/`--checkpoint-file` are rejected in `glossary` mode and explicit `--resume` cannot combine with `--retry-failed`.
 
+### 10. Category-Aware Task Routing (Stage 7 / M3.3)
+
+- **Entry Classification**: Before task/route resolution, `process_entry()` classifies each entry via `classify_entry_category()` as `story` (`Story/` prefix, or prepared prompt data carrying `story_context_header` / `script_id` from flowchart mapping) or `ui` (all other UI, `LegendInfo`, item/skill, and short non-story labels).
+- **Optional Task Profiles & Fallback**: Configure `[tasks.translate_story]`, `[tasks.translate_ui]`, `[tasks.improve_story]`, and `[tasks.improve_ui]` using the standard `TaskConfig` schema; missing category tasks transparently fall back to `[tasks.translate]` / `[tasks.improve]`, keeping existing configs and behavior unchanged. `glossary` mode is not category-routed.
+- **CLI Overrides, Cache & Flowchart Safety**: `--provider` / `--tier` / `--model` overrides are validated at startup against every active configured category task (before `logs/` creation) and applied to whichever task each entry resolves to. Story entries keep `{Name}::{Original}` contextual caching, script ordering, live dialogue windows, and failure-safe non-caching.
+
 ---
 
 ## Phased Improvement Roadmap
@@ -179,7 +187,7 @@ The roadmap tracks completed modernization work and upcoming enhancements inform
 - **Pre-Flight Glossary Auto-Check & Sync (`-m glossary` / `auto_sync_glossary`)** *(Completed)*: Structured 4-category extraction with paired context, 3-way sync, two-wave character-first translation, UTF-8 JSON/TXT persistence, and automatic character `vi_name` sync across `story_flowchart.json` and `relationship_matrix.json`.
   - *Research rationale*: Prompt-level terminology injection raises terminology consistency to 95%+ in WMT26 evaluations — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md).
 - **Multi-Entry Batching** *(Planned)*: Batch short UI/item/skill strings into structured multi-item prompts (potentially paired with constrained JSON/grammar decoding on vLLM/local backends) to cut API overhead and boost throughput — see [Open-Weight Translation Techniques](../research/translation-techniques-openweight.md).
-- **Category-Aware Task Routing** *(Planned)*: Route different entry categories (`Story/` vs `UI` / `LegendInfo`) to distinct `[tasks.*]` profiles (e.g., stronger literary model for `Story/`, faster/cheaper model for short UI labels) — see [LLM Translation Tools Report](../research/llm-translation-tools-report.md) and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
+- **Category-Aware Task Routing** *(Completed — Stage 7 / M3.3)*: Route entry categories (`Story/` / flowchart-mapped dialogue vs UI / `LegendInfo` / short non-story labels) to optional `[tasks.translate_story]`, `[tasks.translate_ui]`, `[tasks.improve_story]`, and `[tasks.improve_ui]` profiles (e.g., stronger literary model for story dialogue, faster/cheaper model for short UI labels), falling back to `[tasks.translate]` / `[tasks.improve]` when unconfigured and preserving CLI route override precedence. See [LLM Translation Tools Report](../research/llm-translation-tools-report.md) and [December 2026 Model Update (VI)](../research/update-2026-12-newest-models.vi.md).
 - **Fast Glossary Matching** *(Completed — Stage 3 / M2.1)*: Replaced the linear substring scan in `find_original_matches` with a cached `pyahocorasick` Aho-Corasick automaton (automatic content-snapshot invalidation, bounded 8-entry cache, exact longest-first parity incl. nested matches).
 - **Shared Atomic UTF-8/JSON Persistence** *(Completed — Stage 4 / M2.2)*: Added `src/utils.py` atomic text/JSON write helpers with sibling temp files, `os.replace`, permission preservation, and error cleanup, adopted across all generated outputs, glossaries, flowcharts, matrices, and CLI tool writers.
 

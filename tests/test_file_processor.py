@@ -21,6 +21,7 @@ from src.file_processor import (
     FAILED_ENTRIES_FILENAME,
     CheckpointManager,
     _process_and_store_results,
+    classify_entry_category,
     load_checkpoint_state,
     load_failed_entries_report,
     process_entry,
@@ -2136,3 +2137,245 @@ async def test_main_resume_missing_and_corrupt_checkpoint_recovers_fresh(
         "entries"
     ] == [{"Name": "UI/Only", "Text": "Xác nhận khôi phục"}]
     assert not custom_checkpoint.exists()
+
+
+async def test_process_json_file_category_routing_selects_configured_story_and_ui_tasks(
+    tmp_path: Path,
+) -> None:
+    cfg = AppConfig(
+        providers={
+            "local": ProviderConfig(
+                default_api_key="local-key",
+                tiers={"t": TierConfig(max_concurrent=4, max_retries=1)},
+                models={
+                    "fast": ModelConfig(model_id="openai/fast"),
+                    "strong": ModelConfig(model_id="openai/strong"),
+                },
+            )
+        },
+        tasks={
+            "translate": TaskConfig(primary=RouteRef(provider="local", tier="t", model="fast")),
+            "translate_story": TaskConfig(
+                primary=RouteRef(provider="local", tier="t", model="strong")
+            ),
+            "translate_ui": TaskConfig(primary=RouteRef(provider="local", tier="t", model="fast")),
+        },
+    )
+    seen_tasks: dict[str, str] = {}
+
+    async def fake_translate_text(**kwargs: object) -> TranslationResult:
+        seen_tasks[str(kwargs["name"])] = str(kwargs["task_name"])
+        return TranslationResult(text=f"vi:{kwargs['text']}", succeeded=True)
+
+    engine = MagicMock()
+    engine.config = cfg
+    engine.translate_text = AsyncMock(side_effect=fake_translate_text)
+
+    entries = [
+        {"Name": "Story/S1_L1", "Text": "你好"},
+        {"Name": "UI/Start", "Text": "开始"},
+        {"Name": "LegendInfo/Hero", "Text": "赵活"},
+        {"Name": "Item/Short", "Text": "玉佩"},
+    ]
+    output_dir = tmp_path / "out"
+    all_data: list[dict[str, object]] = []
+    pairs: dict[str, str] = {}
+
+    await process_json_file(
+        file_path=tmp_path / "sample.json",
+        file_content=json.dumps({"entries": entries}, ensure_ascii=False),
+        translated_file_content=None,
+        all_data_dict=all_data,
+        translation_pairs=pairs,
+        engine=engine,
+        mode="translate",
+        json_output_dir=output_dir,
+        max_concurrent=2,
+    )
+
+    assert seen_tasks == {
+        "Story/S1_L1": "translate_story",
+        "UI/Start": "translate_ui",
+        "LegendInfo/Hero": "translate_ui",
+        "Item/Short": "translate_ui",
+    }
+    assert (
+        classify_entry_category({"Name": "Mapped/Line"}, {"story_context_header": "Cảnh: S1"})
+        == "story"
+    )
+    assert classify_entry_category({"Name": "UI/Start"}) == "ui"
+    output = json.loads((output_dir / "sample.json").read_text(encoding="utf-8"))
+    assert [entry["Text"] for entry in output["entries"]] == [
+        "vi:你好",
+        "vi:开始",
+        "vi:赵活",
+        "vi:玉佩",
+    ]
+
+
+async def test_process_json_file_category_routing_falls_back_to_default_tasks(
+    tmp_path: Path,
+) -> None:
+    cfg = AppConfig(
+        providers={
+            "local": ProviderConfig(
+                default_api_key="local-key",
+                tiers={"t": TierConfig(max_concurrent=4, max_retries=1)},
+                models={"m": ModelConfig(model_id="openai/m")},
+            )
+        },
+        tasks={
+            "translate": TaskConfig(primary=RouteRef(provider="local", tier="t", model="m")),
+            "improve": TaskConfig(primary=RouteRef(provider="local", tier="t", model="m")),
+        },
+    )
+    seen_tasks: list[str] = []
+
+    async def fake_translate_text(**kwargs: object) -> TranslationResult:
+        seen_tasks.append(str(kwargs["task_name"]))
+        return TranslationResult(text=f"vi:{kwargs['text']}", succeeded=True)
+
+    engine = MagicMock()
+    engine.config = cfg
+    engine.translate_text = AsyncMock(side_effect=fake_translate_text)
+    entries = [
+        {"Name": "Story/S1_L1", "Text": "你好"},
+        {"Name": "UI/Start", "Text": "确认"},
+    ]
+
+    await process_json_file(
+        file_path=tmp_path / "translate.json",
+        file_content=json.dumps({"entries": entries}, ensure_ascii=False),
+        translated_file_content=None,
+        all_data_dict=[],
+        translation_pairs={},
+        engine=engine,
+        mode="translate",
+        json_output_dir=tmp_path / "out_translate",
+        max_concurrent=2,
+    )
+    assert seen_tasks == ["translate", "translate"]
+
+    seen_tasks.clear()
+    raw_entries = [
+        {"Name": "Story/S1_L1", "Text": "raw-story"},
+        {"Name": "UI/Start", "Text": "raw-ui"},
+    ]
+    await process_json_file(
+        file_path=tmp_path / "improve.json",
+        file_content=json.dumps({"entries": entries}, ensure_ascii=False),
+        translated_file_content=json.dumps({"entries": raw_entries}, ensure_ascii=False),
+        all_data_dict=[],
+        translation_pairs={},
+        engine=engine,
+        mode="improve",
+        translated_dir=tmp_path,
+        json_output_dir=tmp_path / "out_improve",
+        max_concurrent=2,
+    )
+    assert seen_tasks == ["improve", "improve"]
+
+
+async def test_main_category_routing_cli_overrides_validate_and_apply_to_category_tasks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _write_cli_test_config(tmp_path)
+    config_text = (
+        config_path.read_text(encoding="utf-8")
+        + """
+[providers.local.models.m2]
+model_id = "openai/test-model-2"
+temperature = 0.0
+max_tokens = 100
+
+[providers.cloud]
+timeout = 10.0
+
+[providers.cloud.tiers.c]
+api_key_env = "MISSING_CLOUD_KEYS"
+max_concurrent = 1
+max_retries = 1
+
+[providers.cloud.models.cm]
+model_id = "openai/cloud-model"
+temperature = 0.0
+max_tokens = 100
+
+[tasks.translate_story]
+primary = { provider = "cloud", tier = "c", model = "cm" }
+max_global_retries = 0
+
+[tasks.translate_ui]
+primary = { provider = "cloud", tier = "c", model = "cm" }
+max_global_retries = 0
+"""
+    )
+    config_path.write_text(config_text, encoding="utf-8")
+    input_dir = tmp_path / "inputs"
+    output_dir = tmp_path / "out"
+    input_dir.mkdir()
+    (input_dir / "sample.json").write_text(
+        json.dumps(
+            {
+                "Language": "ChineseSimplified",
+                "entries": [
+                    {"Name": "Story/S1_L1", "Text": "你好"},
+                    {"Name": "UI/Start", "Text": "确认"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    mock_completion = AsyncMock(return_value=_make_response("Bản dịch"))
+    monkeypatch.setattr("src.translator.litellm.acompletion", mock_completion)
+    monkeypatch.chdir(tmp_path)
+
+    await main_async(
+        [
+            "-c",
+            str(config_path),
+            "-id",
+            str(input_dir),
+            "-od",
+            str(output_dir),
+            "--provider",
+            "local",
+            "--tier",
+            "t",
+            "--model",
+            "m",
+        ]
+    )
+
+    assert mock_completion.await_count == 2
+    assert all(
+        call.kwargs["model"] == "openai/test-model" for call in mock_completion.await_args_list
+    )
+    output_data = json.loads((output_dir / "json" / "sample.json").read_text(encoding="utf-8"))
+    assert output_data["entries"] == [
+        {"Name": "Story/S1_L1", "Text": "Bản dịch"},
+        {"Name": "UI/Start", "Text": "Bản dịch"},
+    ]
+
+    # An override valid for [tasks.translate] but invalid for [tasks.translate_story]
+    # fails during startup validation before any logs directory is created.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    with pytest.raises(SystemExit):
+        await main_async(
+            [
+                "-c",
+                str(config_path),
+                "-id",
+                str(input_dir),
+                "-od",
+                str(tmp_path / "out_invalid"),
+                "--model",
+                "m2",
+            ]
+        )
+    assert not (cwd / "logs").exists()

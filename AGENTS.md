@@ -6,11 +6,11 @@ This file is the fast-start operational guide for AI and coding agents working i
 
 - **Project:** `lom-vie-translate` **v0.2.0** — async **Chinese (Simplified)** (`ChineseSimplified`) → **Vietnamese** localization toolkit for ***Legend of Mortal***.
 - **Active refactor branch:** `refactor/v2-next` (created from `main` `e04e0f8`).
-- **Live v2 stage tracker:** Milestones 0–2 (Stages 0a–4) and Stages 5–6 (`M3.1`–`M3.2`) are complete; check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) first and start the first non-`Done` stage (next: **Stage 7 (`M3.3`) — Category-Aware Task Routing**).
+- **Live v2 stage tracker:** Milestones 0–2 (Stages 0a–4) and Stages 5–7 (`M3.1`–`M3.3`) are complete; check the **Session Progress Board** in [`docs/v2-refactor-plan.md`](./docs/v2-refactor-plan.md) first and start the first non-`Done` stage (next: **Stage 8 (`M3.4`) — Multi-Entry Batching for Short Non-Story Strings**).
 - **Stack:** Python **3.12** (`>=3.11,<3.14`), managed strictly with **`uv`** + `pyproject.toml` (`hatchling`, `uv.lock`) into `.venv`.
 - **Core dependencies:** `litellm`, `pydantic` v2, `python-dotenv`, `aiofiles`, `tqdm`, `pyahocorasick`; dev tools: `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `pre-commit` (plus `types-aiofiles`, `types-tqdm`).
 - **Console scripts (`.venv/bin/`):** `lom-translate`, `lom-improve-glossary`, `lom-unpack-game`, `lom-patch-game`, `lom-build-flowchart`, `lom-build-matrix`.
-- **Current verification baseline:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (11 test files, 137 tests), and `.venv/bin/pre-commit run --all-files` all exit `0`.
+- **Current verification baseline:** `.venv/bin/ruff format --check .`, `.venv/bin/ruff check .`, `.venv/bin/mypy`, `.venv/bin/pytest -v` (11 test files, 141 tests), and `.venv/bin/pre-commit run --all-files` all exit `0`.
 
 ## Repository Map at a Glance
 
@@ -28,7 +28,7 @@ This file is the fast-start operational guide for AI and coding agents working i
 │                                   #   glossary, unity_assets, story_flowchart, relationship_matrix,
 │                                   #   utils, logger, main, validation)
 ├── tool/                           # 10 CLI utilities + dev_checks.py developer guardrails
-└── tests/                          # 11 pytest / pytest-asyncio test modules (137 tests)
+└── tests/                          # 11 pytest / pytest-asyncio test modules (141 tests)
 ```
 
 ## Strict Boundary: `docs/` vs. `research/`

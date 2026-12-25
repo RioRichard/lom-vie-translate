@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, model_validator
 
 VALID_MODES: tuple[str, ...] = ("translate", "improve", "glossary")
+ROUTING_CATEGORIES: tuple[str, ...] = ("story", "ui")
 DEFAULT_CONFIG_FILENAME = "config.toml"
 
 
@@ -283,6 +284,37 @@ class AppConfig(BaseModel):
 
         resolved_routes = [self.resolve_route(ref, task_cfg=task_cfg) for ref in route_refs]
         return resolved_routes, task_cfg.max_global_retries
+
+    def resolve_task_for_category(self, mode: str, category: str) -> str:
+        """Resolve an entry routing category to an optional ``<mode>_<category>`` task.
+
+        Falls back to the default ``<mode>`` task (``translate`` or ``improve``)
+        when the optional category task is not configured.
+        """
+        if category not in ROUTING_CATEGORIES:
+            available = ", ".join(ROUTING_CATEGORIES)
+            raise ValueError(f"Unknown routing category '{category}' (available: {available})")
+        category_task = f"{mode}_{category}"
+        if category_task in self.tasks:
+            return category_task
+        return mode
+
+    def resolve_category_routes(
+        self,
+        mode: str,
+        category: str,
+        provider: str | None = None,
+        tier: str | None = None,
+        model: str | None = None,
+    ) -> tuple[list[ResolvedRoute], int]:
+        """Resolve routes for a category-aware task with optional CLI overrides."""
+        task_name = self.resolve_task_for_category(mode, category)
+        return self.resolve_task_routes(
+            task_name,
+            provider=provider,
+            tier=tier,
+            model=model,
+        )
 
 
 def load_config(
